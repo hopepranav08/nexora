@@ -1,0 +1,277 @@
+Nexora Labs: Building India's Edge AI Compute Infrastructure — From Compiler Stack to Custom Silicon
+
+The Software-First Path to Edge Intelligence
+
+The artificial intelligence industry stands at an inflection point. The dominant paradigm of the past decade — centralizing compute in hyperscale cloud data centers — is fracturing under the weight of physics. Latency-sensitive robotic systems cannot wait 200 milliseconds for a round-trip to the cloud. Battery-powered autonomous vehicles cannot afford the thermal budget of a 300-watt GPU. Submarines, satellites, and surgical robots operate in environments where connectivity is intermittent or nonexistent. The next trillion-dollar wave of AI deployment will not happen in the cloud. It will happen at the edge — on embedded processors, FPGAs, and custom silicon, running within power envelopes measured in single-digit watts.
+
+Yet the infrastructure to make this transition efficient does not exist. Today, deploying a neural network on an edge device requires weeks of manual optimization by specialized engineers who hand-tune kernels, rewrite memory access patterns, and profile power consumption through trial and error. The tools that transformed cloud AI — frameworks like PyTorch, compilers like XLA, runtimes like TensorRT — have no equivalent for the heterogeneous, power-constrained edge. This gap is not merely an inconvenience. It is the single largest bottleneck preventing the proliferation of Physical AI: intelligent systems that perceive, reason, and act in the real world.
+
+Nexora Labs exists to close this gap.
+
+We are building the full-stack software infrastructure that enables efficient AI execution on edge devices — from compiler toolchains that automatically optimize neural networks for specific hardware targets, to runtime engines that manage inference on power-constrained processors, to deployment SDKs that let engineers ship edge AI products without becoming hardware experts. Our long-term evolution includes custom silicon co-designed with our compiler, but our initial product and primary commercial differentiator is software.
+
+This is the playbook that built NVIDIA's dominance. CUDA — a software platform — is what made NVIDIA's GPUs valuable, not the transistors alone. TensorRT, cuDNN, and the surrounding ecosystem of compiler and runtime tools created a moat that no competing silicon vendor has been able to breach. Nexora Labs is executing the same strategy for the RISC-V edge: build the software stack first, make it indispensable, then evolve into hardware when the market demands custom silicon that only our compiler can fully exploit.
+
+The Technical Foundation: Why Edge AI Demands a New Compiler Stack
+
+The Von Neumann Bottleneck at the Edge
+
+The execution of a deep neural network is mathematically dominated by tensor operations, specifically the formulation C = A × B + D, where input activations, network weights, and biases are continuously multiplied and accumulated. In a standard CPU architecture, every single multiply-accumulate (MAC) operation requires multiple distinct fetches from the L1 or L2 cache. The energy required to shuttle data between memory structures and the Arithmetic Logic Unit (ALU) exponentially eclipses the energy consumed by the computation itself. This is the Von Neumann bottleneck, and at the edge — where every milliwatt determines mission endurance — it is the primary obstacle to deploying intelligent systems.
+
+General-purpose processors attack this problem with brute-force clock speeds and deep cache hierarchies. But on an autonomous underwater vehicle operating on a 130-watt total power budget, or a medical imaging device running on battery in a field hospital, brute force is not an option. The solution lies in specialized compute architectures — systolic arrays, vector processors, and spatial accelerators — that maximize data reuse and minimize memory traffic. However, these architectures are only as efficient as the software that targets them.
+
+A systolic array with 256 Processing Elements running a poorly scheduled neural network may achieve only 15% utilization, wasting 85% of the silicon's capability. The same hardware, driven by a compiler that understands its dataflow topology, scratchpad geometry, and vector register file — can achieve 85%+ utilization. The compiler is not an accessory to the hardware. The compiler is the product.
+
+The RISC-V Vector Extension and the Open Hardware Revolution
+
+The RISC-V instruction set architecture has emerged as the foundation of the open hardware movement. Unlike proprietary architectures (ARM, x86), RISC-V is an open standard — eliminating licensing encumbrances and geopolitical vulnerabilities. India has recognized this strategic value through the Digital India RISC-V (DIR-V) program, which has already produced indigenous processors like SHAKTI (IIT Madras), VEGA (C-DAC), and the DHRUV64 (a 1 GHz, 64-bit dual-core RISC-V CPU).
+
+For edge AI, the critical extension to RISC-V is the Vector (RVV) specification. RVV introduces 32 dynamic vector registers (V0–V31) whose lengths (VLEN) are defined by the hardware but managed dynamically by software at runtime. This enables Vector Length Agnostic (VLA) code — a program compiled for a processor with 128-bit vector registers runs seamlessly on a processor with 512-bit registers without recompilation. The compiler must issue highly specific RVV instructions: vsetvli to dynamically set the vector length, vle16.v for loading contiguous vectors from memory, vfmacc.vf for vector-scalar floating-point multiply-accumulate operations, and must handle tail processing for edge cases in the data.
+
+No existing compiler toolchain performs this optimization well. Standard LLVM can emit basic RVV code, but it cannot reason about systolic array topologies, scratchpad memory hierarchies, or the dataflow modes of spatial accelerators like Gemmini. This is the gap Nexora Labs fills.
+
+MLIR, xDSL, and the Multi-Level Compilation Strategy
+
+Traditional compiler infrastructures struggle to map complex, high-level tensor operations directly to optimized hardware intrinsics. The Multi-Level Intermediate Representation (MLIR), developed at Google and now part of the LLVM project, solves this by allowing compilers to break down operations into a series of progressively lower "dialects," preserving the semantic meaning of the data (tensor shapes, memory layouts, loop structures) at every stage.
+
+However, manipulating MLIR traditionally requires deep expertise in C++. xDSL — a Python-native compiler framework that interoperates directly with the MLIR ecosystem — democratizes this process. xDSL allows engineers to define custom compiler abstractions, dialects, and pattern rewrites entirely in Python. Recent research from CGO 2025 (Giner et al.) demonstrated that xDSL can bridge the missing MLIR lowering stages for RVV code generation, producing micro-kernels that outperform OpenBLAS by 10–140% depending on workload and hardware.
+
+This is the technical foundation of Nexora Labs. We build custom MLIR dialects and lowering passes in xDSL that possess intimate, mathematical knowledge of the specific hardware they are targeting. The result: neural network inference code that achieves maximum FLOPS per watt on any RISC-V edge target, from commodity boards to custom Gemmini systolic arrays.
+
+Systolic Arrays and the Gemmini Architecture
+
+The UC Berkeley-developed Gemmini project is the premier open-source systolic array generator for deep learning acceleration. Integrated into the RISC-V ecosystem via the Rocket Custom Coprocessor (RoCC) interface, Gemmini provides a parameterized spatial architecture where developers can dictate array dimensions (tileRows, tileColumns, meshRows, meshColumns), dataflow modes (Output-Stationary or Weight-Stationary), precision types (INT8, BF16, FP32), and scratchpad memory sizes.
+
+For Nexora Labs, Gemmini is not an immediate product — it is a long-term co-design target. Our compiler is built from day one to understand Gemmini's architecture, so that when we (or our customers) deploy Gemmini-based FPGAs or ASICs, the compiler can exploit every Processing Element with near-perfect utilization. This software-hardware co-design philosophy — where the compiler and the silicon are designed in tandem — is what separates Nexora from generic edge inference frameworks.
+
+The Nexora Product Suite
+
+Nexora Labs delivers four integrated products that form a complete edge AI deployment stack:
+
+1. Nexora Compiler
+
+The core product. An MLIR/xDSL-based compiler toolchain that takes trained neural networks (from PyTorch, ONNX, TensorFlow) and automatically generates optimized, deployable code for RISC-V edge targets.
+
+Key capabilities:
+
+- Model Ingestion: Import models via torch-mlir or onnx-mlir, producing linalg-on-tensors MLIR IR
+- Graph Optimization: Operator fusion (Conv2D + BatchNorm + ReLU → single kernel), constant folding, dead code elimination, layout transformation
+- Hardware-Aware Tiling: Automatic strip-mining of matrix operations into tile sizes that match the target hardware's vector register file, cache hierarchy, or systolic array dimensions
+- Custom RVV Dialect: First-class MLIR operations representing every RISC-V Vector intrinsic needed for inference — vsetvli, vle32.v, vfmacc.vf, vse32.v — with proper type modeling for vector register groups (vfloat32m1_t, vint8m4_t)
+- Custom Gemmini Dialect: Operations for systolic array scratchpad management, DMA commands, and dataflow configuration — enabling future hardware-software co-design
+- Micro-Kernel Generation: Automated generation of GEMM micro-kernels as portable C functions with RVV intrinsics, parameterized by tile dimensions (mr × nr), precision, and VLEN
+- Lowering Pipeline: Progressive lowering from high-level tensor IR → linalg → scf + arith + memref → custom RVV/Gemmini dialects → emitc → portable C code
+- Quantization Engine: INT8/FP16 quantization with calibration-aware optimization for extreme power efficiency
+- Cross-Compilation Backend: Output is standard C with RVV intrinsics, compilable by any RISC-V GCC or Clang toolchain — no vendor lock-in
+
+The compiler's output is not a black-box binary. It is human-readable, auditable C code — critical for defense and safety-critical deployments where code certification is mandatory.
+
+2. Nexora Runtime
+
+A lightweight inference runtime engine designed for resource-constrained edge devices. The runtime manages model execution, memory allocation, and hardware abstraction on the target device.
+
+Key capabilities:
+
+- Static Scheduling: Deterministic inference execution with zero dynamic memory allocation — essential for real-time robotics where latency jitter is unacceptable
+- Memory Planning: Optimal tensor memory allocation using liveness analysis, minimizing peak RAM usage on devices with kilobytes of SRAM
+- Hardware Abstraction Layer (HAL): Unified API across RISC-V CPUs, FPGAs, and future custom NPUs — deploy once, run on any Nexora-supported target
+- Power-Aware Execution: Dynamic voltage/frequency scaling hooks and batch scheduling to maximize inference-per-joule on battery-powered platforms
+- Multi-Model Orchestration: Run multiple models concurrently (e.g., sonar anomaly detection + visual object avoidance on an AUV) with priority-based scheduling
+
+Footprint: Target < 512KB ROM, < 256KB RAM for the runtime core, enabling deployment on deeply embedded microcontrollers.
+
+3. Nexora SDK
+
+A developer-facing software development kit that packages the compiler and runtime into a usable product for engineering teams who are not compiler experts.
+
+Key capabilities:
+
+- Python API: Simple interface — load a PyTorch model, specify the target hardware, receive optimized C code and deployment artifacts
+- Hardware Target Profiles: Pre-configured profiles for popular RISC-V boards (Kendryte K230, SpaceMiT K1, StarFive VisionFive 2, SiFive boards) and FPGA targets (Xilinx, Intel/Altera with RISC-V soft cores)
+- Model Zoo: Pre-optimized reference models for common edge AI tasks — object detection, anomaly detection, classification, pose estimation — validated on supported hardware
+- Integration Templates: Boilerplate code for integrating compiled models into ROS2 nodes, FreeRTOS tasks, Zephyr RTOS threads, and bare-metal applications
+- CI/CD Plugins: GitHub Actions and Jenkins plugins for automated model compilation and regression testing in production ML pipelines
+
+4. Nexora Performance Analyzer
+
+A profiling and visualization tool that provides deep insight into how a neural network maps onto target hardware.
+
+Key capabilities:
+
+- Layer-by-Layer Analysis: Compute utilization, memory bandwidth usage, and power estimation per neural network layer
+- Bottleneck Identification: Automatic detection of memory-bound vs compute-bound layers, with actionable optimization suggestions
+- Hardware Utilization Heatmaps: Visual representation of systolic array PE utilization, vector register usage, and cache hit rates
+- Roofline Model Integration: Plot model performance against the theoretical roofline of the target hardware to identify optimization headroom
+- Power Profiling: Estimated energy consumption per inference, calibrated against real hardware measurements
+
+Target Markets and Vertical Strategy
+
+Nexora Labs enters the market through a focused beachhead in autonomous marine robotics, then expands systematically into adjacent verticals where edge AI faces identical constraints: no connectivity, severe power limits, and real-time requirements.
+
+Phase 1 Beachhead: Autonomous Marine Robotics
+
+The maritime domain presents the most acute need for efficient edge AI and the fewest existing solutions. Operating beneath the ocean surface deprives autonomous vehicles of GPS signals and high-bandwidth communication. Once an AUV dives, it must navigate, detect threats, and execute mission objectives entirely autonomously using dead reckoning, acoustic positioning, and real-time sensor fusion.
+
+India is the ideal geography for this beachhead:
+
+National Institute of Oceanography (NIO): Creators of the Maya AUV — a 200m-depth autonomous vehicle with a 130-watt total power budget and 7.2-hour endurance. The Maya AUV's current 8-bit microcontrollers cannot run modern DNNs without catastrophic battery drain. A Nexora-optimized inference stack running on a sub-10W RISC-V processor would enable real-time sonar anomaly detection while extending mission endurance.
+
+Goa Shipyard Limited (GSL): A premier defense shipyard actively integrating autonomous systems for the Indian Navy, and a direct partner of well-funded startups like Rekise Marine.
+
+Rekise Marine: Recently raised $9.7 million in seed funding to develop "Jalkapi," India's first extra-large autonomous underwater vehicle. Their autonomy software requires efficient on-device inference — exactly what Nexora delivers.
+
+Indian Navy / iDEX ADITI: The Swavlamban 2.0 document outlines requirements for indigenous high-endurance AUVs, underwater swarm drones, and mine-hunting sonars. The Innovations for Defence Excellence (iDEX) initiative actively funds startups developing these capabilities.
+
+The technical requirements of subsea AI map precisely to Nexora's capabilities: Weight-Stationary inference for streaming sonar data through CNN models (weights loaded once, data flows continuously), dynamic VLEN reconfiguration when switching from acoustic to optical sensors, and deterministic scheduling for real-time control loops.
+
+Phase 2 Expansion: Defense and Aerospace
+
+The defense sector shares marine robotics' constraints at larger scale:
+
+- Unmanned Aerial Vehicles (UAVs/Drones): Real-time target detection, terrain following, and swarm coordination under strict Size, Weight, and Power (SWaP) constraints
+- Satellite Edge Computing: On-orbit image processing for earth observation — downlink bandwidth is scarce, so AI inference must happen on the satellite itself, within radiation-hardened, power-limited compute envelopes
+- Electronic Warfare Systems: Real-time signal classification and jamming on embedded platforms with hard latency requirements
+- Autonomous Ground Vehicles: Mine detection, route planning, and convoy automation for logistics in contested environments
+
+Phase 3 Expansion: Industrial and Commercial Verticals
+
+- Industrial Automation: Predictive maintenance, visual inspection, and process optimization on factory-floor edge devices
+- Medical Devices: On-device diagnostic AI in portable ultrasound, point-of-care blood analyzers, and wearable health monitors — where regulatory certification demands auditable, deterministic code
+- Agricultural Robotics: Autonomous harvesters, crop monitoring drones, and precision spraying systems operating in connectivity-sparse rural environments
+- Space Systems: AI inference on CubeSats and deep-space probes where every milliwatt is budgeted years in advance
+- Autonomous Machines: Last-mile delivery robots, warehouse automation, and collaborative manufacturing robots
+
+The Indian Ecosystem: Sovereign Compute as Tailwind
+
+Nexora Labs is building on the strongest policy tailwinds in India's technology history.
+
+India Semiconductor Mission (ISM)
+
+The foundation of India's silicon sovereignty agenda. ISM 1.0 deployed ₹76,000 crore in incentives, with 10 approved projects representing ₹1.60 lakh crore in cumulative investment — including compound semiconductor fabs (Crystal Matrix, Dholera), OSAT facilities (Suchi Semicon, Surat), and assembly lines across six states.
+
+ISM 2.0, announced in Union Budget 2026–27, allocated an additional ₹1,000 crore specifically targeting domestic capabilities in semiconductor equipment, materials, and — critically for Nexora — full-stack Indian IP design. The domestic chip market, valued at $45–50 billion in 2024–25, is projected to reach $100–110 billion by 2030.
+
+Every chip manufactured in India needs software to program it. Nexora is that software.
+
+Digital India RISC-V (DIR-V) Program
+
+Managed by MeitY, DIR-V aims to establish India as a premier global hub for RISC-V SoC design. The program has accelerated indigenous silicon: SHAKTI (IIT Madras), VEGA (C-DAC), DHRUV64, and 24 semiconductor design startups under the Design Linked Incentive (DLI) scheme — collectively attracting ₹430 crore in venture capital.
+
+Companies like Mindgrove Technologies (RISC-V SoCs for IoT, $2.2M raised) and InCore Semiconductors (customized RISC-V cores, $3M raised) prove the commercial viability of the fabless model. But every one of these chip companies needs a compiler and deployment stack to make their silicon useful. Nexora provides this critical infrastructure layer.
+
+iDEX and Defense Innovation
+
+The Innovations for Defence Excellence (iDEX) initiative, through programs like ADITI and Swavlamban 2.0, actively funds startups developing autonomous defense capabilities. The Indian Navy's requirements for autonomous underwater vehicles, swarm drones, and intelligent sensor systems create immediate demand for efficient edge AI inference.
+
+Business Model: Software-First, Recurring Revenue
+
+Nexora Labs generates revenue through six streams, ordered by time-to-revenue:
+
+1. Compiler Licensing (SaaS/Enterprise)
+Annual or per-seat licensing of the Nexora Compiler toolchain to enterprises deploying AI on RISC-V edge devices. Tiered pricing: Community (open-source core with limited targets), Professional (full target support, commercial license), Enterprise (custom dialect development, priority support, on-premise deployment).
+
+2. SDK Licensing
+Per-project or annual licensing of the Nexora SDK, including hardware target profiles, model zoo access, integration templates, and CI/CD plugins. Priced per development team or per deployed product line.
+
+3. Runtime Licensing
+Per-unit royalty or flat licensing for the Nexora Runtime deployed on production edge devices. For high-volume deployments (e.g., millions of IoT sensors), this becomes a significant recurring stream.
+
+4. Performance Optimization Services
+Consulting engagements where Nexora engineers optimize a customer's specific neural network for their specific hardware, delivering guaranteed performance improvements (GFLOPS/watt targets in the contract). This is the Non-Recurring Engineering (NRE) model, priced at premium rates for defense and medical device customers requiring certified code.
+
+5. Engineering Support Contracts
+Annual support agreements providing SLA-backed response times, dedicated engineering contact, and guaranteed compatibility updates as RISC-V hardware evolves.
+
+6. Hardware IP Licensing (Long-Term)
+Licensing the RTL (Register Transfer Level) code of Nexora-optimized Gemmini NPU configurations to chipmakers (Tata Electronics, C-DAC, Mindgrove, InCore) who want to integrate a dedicated edge AI accelerator into their SoCs — co-designed with our compiler for maximum utilization. This revenue stream activates in later phases once our compiler has established market penetration and hardware co-design reaches production readiness.
+
+Gross margins for software licensing and SaaS exceed 85%. Hardware IP licensing carries margins above 90%. This is a fundamentally different economic model from semiconductor manufacturing, which operates on 40–60% margins and requires billions in capital expenditure.
+
+Strategic Implementation Roadmap (2026–2032)
+
+Phase 1: Software Platform (2026–2027)
+Core compiler stack development: MLIR/xDSL pipeline, custom RVV dialect, GEMM micro-kernel generator, PyTorch/ONNX frontend, quantization engine. Nexora Runtime v1 for RISC-V Linux targets. Nexora SDK beta with support for 3–5 popular RISC-V development boards. Performance Analyzer prototype. Validation against OpenBLAS baselines on QEMU and real RISC-V hardware (K230, SpaceMiT K1). First customer engagements with NIO and defense robotics startups.
+
+Phase 2: Market Entry and Vertical Penetration (2027–2028)
+Production-grade compiler with enterprise support. Nexora Runtime for bare-metal and RTOS targets (FreeRTOS, Zephyr). Model zoo with pre-optimized subsea AI models (sonar CNN, optical object detection, acoustic anomaly classifier). FPGA deployment support — compile neural networks directly to Gemmini soft-core configurations on Xilinx/Intel FPGAs. First defense contracts through iDEX ADITI. Expansion to drone and UAV customers.
+
+Phase 3: FPGA Prototyping and Hardware Co-Design (2028–2029)
+Nexora-optimized Gemmini configurations deployed on FPGAs for real-world AUV sea trials. Custom Gemmini dialect in production — compiler generates code that directly manages systolic array scratchpads, DMA transfers, and dataflow reconfiguration. FPGA reference designs that defense contractors can integrate into their platforms immediately. Begin hardware co-design iterations: use compiler performance data to inform optimal systolic array dimensions, scratchpad sizes, and dataflow modes for a future ASIC.
+
+Phase 4: Custom Silicon Evolution (2029–2031)
+Tape-out preparation for Nexora NPU — a custom RISC-V SoC with integrated Gemmini systolic array, co-designed with our compiler for maximum utilization. Target: sub-10W power envelope, 50+ TOPS for INT8 inference. Fabrication through Indian foundry partners (under ISM 2.0 incentives) or established foundries (TSMC/GlobalFoundries via shuttle runs). First silicon samples to anchor customers for field validation.
+
+Phase 5: Full-Stack Edge AI Platform (2031–2032)
+Production Nexora NPU shipping to defense and industrial customers. Complete vertical integration: model training recommendations → compiler optimization → runtime execution → hardware silicon — all from Nexora. Expansion into international markets (Southeast Asia, Middle East, Africa) where RISC-V adoption and defense modernization create demand for sovereign edge AI infrastructure.
+
+The Technical Architecture of the Nexora NPU (Long-Term Vision)
+
+The eventual Nexora NPU — developed in Phase 4 — will be a custom RISC-V SoC designed through Chipyard, featuring:
+
+- Host CPU: Small, in-order RISC-V core (Rocket-class) handling control flow, I/O management, and non-neural workloads
+- Neural Accelerator: Gemmini systolic array (target: 16×16 or 32×32 PE mesh) connected via the RoCC interface, with configurable Weight-Stationary and Output-Stationary dataflow modes
+- Vector Unit: RVV-compliant vector processing unit for operations that don't map cleanly to the systolic array (activation functions, normalization, custom operators)
+- Memory System: Dedicated scratchpad SRAM for weight pre-loading and activation buffering, connected via high-bandwidth DMA to the systolic array
+- Power Envelope: Sub-10 watts total system power, targeting the SiMa.ai Modalix benchmark (50 TOPS at <10W)
+- Design Methodology: Software-defined hardware via Chisel/Chipyard — the NPU's parameters (array dimensions, precision support, scratchpad sizes) are determined by compiler performance analysis across target workloads
+
+The critical advantage: by the time we tape out silicon, our compiler will have been optimizing for this exact architecture for 3+ years. Every PE utilization pattern, every memory access sequence, every dataflow scheduling decision will have been refined through thousands of real-world model compilations. No competing chip vendor launching with a new compiler can match this level of software-hardware co-optimization.
+
+Why Panaji, Goa
+
+Nexora Labs is headquartered in Panaji, Goa — not by accident, but by strategic design.
+
+Goa is the undisputed nexus of India's marine research and defense shipbuilding capabilities. The National Institute of Oceanography (NIO) in Dona Paula is India's premier center for oceanographic research and the birthplace of the Maya AUV. Goa Shipyard Limited (GSL) is a major defense shipyard actively integrating autonomous systems for the Indian Navy. By establishing operations adjacent to these institutions, Nexora enables same-day integration of prototype systems into real AUV testbeds — facilitating rapid sea trials that land-locked startups cannot match.
+
+As Nexora expands beyond marine robotics, the Goa base provides access to India's western seaboard defense infrastructure while maintaining proximity to the Bengaluru and Hyderabad technology corridors for talent acquisition.
+
+Competitive Positioning
+
+Nexora Labs occupies a unique position in the edge AI landscape:
+
+Versus NVIDIA TensorRT / CUDA: TensorRT is optimized exclusively for NVIDIA GPUs. It does not support RISC-V, FPGAs, or custom accelerators. Nexora targets the open RISC-V ecosystem where NVIDIA has no presence.
+
+Versus Apache TVM: TVM is a general-purpose ML compiler that generates decent code for many targets but exceptional code for none. Nexora's custom dialects encode hardware-specific knowledge (systolic array topology, scratchpad geometry, RVV vector lengths) that TVM's generic cost model cannot capture.
+
+Versus SiMa.ai: SiMa.ai builds proprietary silicon with a proprietary compiler — a closed ecosystem. Nexora's compiler targets open RISC-V hardware, and our runtime runs on commodity boards. Customers are never locked into our silicon.
+
+Versus Qualcomm AI Engine / MediaTek NeuroPilot: These are vendor-specific SDKs tied to specific mobile SoCs. They do not address the defense, marine, industrial, or space verticals where Nexora operates, and they do not support the RISC-V ISA.
+
+Versus Generic LLVM/GCC: Standard compilers can emit basic RISC-V code but cannot perform neural-network-aware optimizations — operator fusion, hardware-aware tiling, quantization, systolic array scheduling. Nexora's MLIR-based stack operates at a fundamentally higher level of abstraction.
+
+Nexora's moat deepens over time. Every model compiled through our platform generates performance data that improves our hardware-aware optimization heuristics. Every customer deployment validates our compiler against real-world workloads. And when our NPU ships, the compiler advantage becomes a hardware advantage that competitors cannot replicate without rebuilding the entire software stack.
+
+Synthesis and Vision
+
+The global semiconductor industry is fragmenting — moving from monolithic general-purpose compute toward highly specialized, domain-specific architectures. India is executing a multi-billion-dollar strategy for technological sovereignty through ISM and DIR-V. The defense establishment demands autonomous systems that can operate without cloud connectivity. And the open RISC-V ecosystem has reached the maturity inflection point where commercial products are viable.
+
+Nexora Labs sits at the intersection of all four trends. We are not building another AI chip company that will spend $100 million before shipping a single product. We are building the software infrastructure — the compiler, the runtime, the SDK, the optimization tools — that makes every RISC-V edge device capable of running AI efficiently. When the market is ready, we extend into silicon. But the software comes first, the revenue comes first, and the ecosystem comes first.
+
+This is how NVIDIA built a trillion-dollar company. Not with transistors, but with CUDA. Nexora is CUDA for the RISC-V edge.
+
+Works Cited
+
+1. Integration of a systolic array based hardware accelerator into a DNN operator auto-tuning framework — arXiv, https://arxiv.org/pdf/2212.03034
+2. Deep Learning Accelerators' Configuration Space Exploration Effect on Performance and Resource Utilization: A Gemmini Case Study — PMC, https://pmc.ncbi.nlm.nih.gov/articles/PMC10007457/
+3. Gemmini — Chipyard Documentation, https://chipyard.readthedocs.io/en/1.4.0/Generators/Gemmini.html
+4. ucb-bar/gemmini: Berkeley's Spatial Array Generator — GitHub, https://github.com/ucb-bar/gemmini
+5. High-Performance Gemmini-Based Matrix Multiplication Accelerator for Deep Learning Workloads — IEEE Computer Society, https://www.computer.org/csdl/journal/si/2025/12/11153792/29SecnBa8YU
+6. SiMa.ai: Machine Learning System on Chip, https://sima.ai/
+7. India Semiconductor Mission, https://ism.gov.in/
+8. India Semiconductor Mission 2.0 — PIB, https://static.pib.gov.in/WriteReadData/specificdocs/documents/2026/feb/doc202627782101.pdf
+9. Digital India RISC-V Microprocessor (DIR-V) Program — PIB, https://www.pib.gov.in/PressReleasePage.aspx?PRID=1820621
+10. India Launches DHRUV64, Its First 1 GHz 64-bit Dual-Core RISC-V CPU — TechPowerUp, https://www.techpowerup.com/forums/threads/india-launches-dhruv64-its-first-1-ghz-64-bit-dual-core-risc-v-cpu.344113/
+11. Powering India's Tech Growth: Semiconductor Startups — Corpbiz, https://corpbiz.io/learning/19-prominent-semiconductor-startups/
+12. The Incredible Growth of RISC-V in India — RISC-V International, https://riscv.org/blog/the-incredible-growth-of-risc-v-in-india/
+13. RISC-V Opportunity: Custom Silicon Wave and India's Semiconductor Ambitions — Peak XV, https://www.peakxv.com/insight/risc-v-opportunity-how-the-custom-silicon-wave-will-benefit-indias-semiconductor-ambitions
+14. Maya AUV — Defence Research and Studies, https://dras.in/maya-autonomous-underwater-vessel-past-and-future/
+15. The small Maya AUV — Initial field results — ResearchGate, https://www.researchgate.net/publication/27667377_The_small_Maya_AUV_-_Initial_field_results
+16. Swavlamban 2.0 — Department of Defence Production, https://www.ddpmod.gov.in/sites/default/files/2024-08/swavlamban-2.0_0_0.pdf
+17. Rekise Marine Raises $9.7M — The AI World, https://theaiworld.org/news/rekise-marine-raises-97m-to-build-ai-naval-systems
+18. Enabling RISC-V Vector Code Generation in MLIR through Custom xDSL Lowerings — arXiv (CGO '25), https://arxiv.org/html/2603.17800v1
+19. xDSL: Sidekick Compilation for SSA-Based Compilers — ETH Zurich, https://www.research-collection.ethz.ch/server/api/core/bitstreams/c90fc726-c6a5-418d-a44f-424f5286d6bf/content
+20. xDSL Documentation, https://xdsl.readthedocs.io/
+21. RVV Code Gen Artifact (CGO '25 Reference Implementation) — GitHub, https://github.com/JieGH/RVV_code_gen_via_MLIR_xDSL
+22. Chipyard Documentation, https://docs.chipyard.chip-ac.org/
+23. torch-mlir — GitHub, https://github.com/llvm/torch-mlir
+24. RISC-V Vector Extension Support in MLIR — LLVM, https://llvm.org/devmtg/2023-05/slides/StudentTalks-May11/02-Zhang-RISC-V-VectorExtensionSupport-in-MLIR.pdf
