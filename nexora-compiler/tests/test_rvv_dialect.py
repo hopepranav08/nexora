@@ -12,12 +12,9 @@ from __future__ import annotations
 
 import pytest
 
-from xdsl.builder import ImplicitBuilder
 from xdsl.context import Context
-from xdsl.dialects.arith import ConstantOp
-from xdsl.dialects.builtin import IndexType, IntegerAttr, ModuleOp
-from xdsl.dialects.func import FuncOp, ReturnOp
-from xdsl.ir import Block, Region
+from xdsl.dialects.builtin import IndexType
+from xdsl.ir import Block
 from xdsl.printer import Printer
 from xdsl.utils.exceptions import VerifyException
 

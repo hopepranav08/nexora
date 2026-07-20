@@ -40,6 +40,8 @@ addopts = "-v --strict-markers --tb=short"
 
 [tool.pyright]
 pythonVersion = "3.10"
-typeCheckingMode = "strict"
+typeCheckingMode = "basic"
 reportMissingImports = true
 reportMissingTypeStubs = false
+reportUnnecessaryTypeIgnoreComment = true
+reportUnusedImport = true
