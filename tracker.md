@@ -1,7 +1,8 @@
 # Nexora Labs — Project Tracker
 
-> **Last Updated**: 2026-07-21
-> **Current Phase**: Phase 2 — Complete ✅ (93/93 tests passing)
+> **Last Updated**: 2026-07-25
+> **Current Phase**: Phase 1 + 2 — Complete & Hardened ✅
+> **Gates**: 168/168 tests · **100% coverage** · 0 type errors (strict) · 0 lint errors · toolchain 17/17
 > **Project**: Edge AI Compiler Stack for RISC-V targets
 
 ---
@@ -22,7 +23,9 @@ Nexora is an MLIR/xDSL-based compiler stack that lowers PyTorch/ONNX neural netw
 | RISC-V dev board | Will decide in Phase 4 | 2026-07-21 |
 | Precision targets | Tackle quantization (INT8/FP16) from the beginning | 2026-07-21 |
 | Gemmini array dimensions | 16×16 PE mesh (scalable to 32×32 in NPU phase) | 2026-07-21 |
-| Licensing model | Source-available with dual license (community visibility + enterprise license) | 2026-07-21 |
+| Licensing model | Source-available with dual license — **not yet reflected in code**, see Open Items | 2026-07-21 |
+| Primary RISC-V C compiler | **Clang 20** (GCC 13.2 as cross-check) — Ubuntu 24.04 has no GCC 14, and FP16/`zvfh` needs it | 2026-07-25 |
+| LLVM version | Pinned to major **20** — emitc→C output is not stable across majors | 2026-07-25 |
 
 ---
 
@@ -30,11 +33,11 @@ Nexora is an MLIR/xDSL-based compiler stack that lowers PyTorch/ONNX neural netw
 
 | Phase | Description | Status | Notes |
 |:---|:---|:---|:---|
-| **Phase 1** | Environment & Foundation | ✅ Complete | pyproject.toml, requirements.txt, package structure |
-| **Phase 2** | Custom RVV + Gemmini Dialects | ✅ Complete | 22 RVV ops, 10 Gemmini ops, 93 tests passing |
-| Phase 3 | GEMM Micro-Kernel Generator | ⬜ Not Started | |
+| **Phase 1** | Environment & Foundation | ✅ Complete | Installable package, CI, toolchain scripts, `setup_wsl.md` |
+| **Phase 2** | Custom RVV + Gemmini Dialects | ✅ Complete | 24 RVV ops, 10 Gemmini ops, full round-trip coverage |
+| Phase 3 | GEMM Micro-Kernel Generator | ⬜ Not Started | Unblocked — toolchain path proven |
 | Phase 4 | PyTorch/ONNX Model Frontend | ⬜ Not Started | |
-| Phase 5 | Graph Optimization & Quantization | ⬜ Not Started | |
+| Phase 5 | Graph Optimization & Quantization | ⬜ Not Started | Needs INT32 accumulation chain first |
 | Phase 6 | Nexora Runtime | ⬜ Not Started | |
 | Phase 7 | SDK & Performance Analyzer | ⬜ Not Started | |
 | Phase 8 | E2E Pipeline & Benchmarking | ⬜ Not Started | |
@@ -43,39 +46,161 @@ Nexora is an MLIR/xDSL-based compiler stack that lowers PyTorch/ONNX neural netw
 
 ---
 
+## Quality Gates
+
+All three must pass before any phase is marked complete. Run from `nexora-compiler/`:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest --cov=nexora   # 168 passed, 100% coverage
+.\.venv\Scripts\python.exe -m pyright               # 0 errors, 0 warnings
+.\.venv\Scripts\python.exe -m ruff check .          # All checks passed!
+```
+
+Coverage is 100% on `nexora/` and is expected to stay there. It is not
+vanity: the last defect found (#8 below) was in a validation branch that
+nothing exercised, and it was invisible until coverage pointed at the line.
+`pyright` also passes in **strict** mode, not only the configured `basic`.
+
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) enforces all three on Ubuntu + Windows × Python 3.10 + 3.13, plus a wheel-contents check and shellcheck.
+
+---
+
 ## What's Built — File Inventory
 
-### Phase 1 Deliverables ✅
+### Phase 1 — Foundation
 
-| File | Purpose | Lines | Quality |
-|:---|:---|:---|:---|
-| `nexora-compiler/pyproject.toml` | Build config, dependencies (xDSL ≥0.24.0) | 48 | ✅ Production |
-| `nexora-compiler/requirements.txt` | Pip dependencies | 8 | ✅ Production |
-| `nexora-compiler/nexora/__init__.py` | Package metadata | 10 | ✅ Production |
-| `nexora-compiler/nexora/dialects/__init__.py` | Dialects package | 8 | ✅ Production |
-| `nexora-compiler/nexora/dialects/rvv.py` | RVV dialect (FP32 ops) | 362 | ✅ Production |
-| `nexora-compiler/tests/__init__.py` | Tests package | 4 | ✅ Production |
-| `nexora-compiler/tests/test_rvv_dialect.py` | RVV dialect tests (15+ cases) | 305 | ✅ Production |
+| File | Purpose | Quality |
+|:---|:---|:---|
+| `nexora-compiler/pyproject.toml` | Build config, hatch wheel packaging, pytest/pyright/ruff config | ✅ Production |
+| `nexora-compiler/nexora/py.typed` | PEP 561 marker so consumers see our type hints | ✅ Production |
+| `nexora-compiler/scripts/setup_wsl_toolchain.sh` | Idempotent Linux toolchain installer | ✅ Production |
+| `nexora-compiler/scripts/verify_toolchain.sh` | Cross-compiles + runs RVV kernels under QEMU at VLEN 128/256 | ✅ Production |
+| `setup_wsl.md` | Environment documentation (both OSes, troubleshooting) | ✅ Production |
+| `.gitattributes` | Enforces LF for `*.sh` — autocrlf would corrupt them | ✅ Production |
+| `.github/workflows/ci.yml` | Tests, types, lint, wheel verification, shellcheck | ✅ Production |
 
-### Phase 2 Deliverables ✅
+### Phase 2 — Dialects (CORE IP)
 
-| File | Purpose | Lines | Quality |
-|:---|:---|:---|:---|
-| `nexora-compiler/nexora/dialects/rvv.py` | RVV dialect (FP32+FP16+INT8+INT16+INT32, 22 ops, 8 types) | ~900 | ✅ Production |
-| `nexora-compiler/nexora/dialects/gemmini.py` | Gemmini systolic array dialect (10 ops, 2 types, HW config) | ~530 | ✅ Production |
-| `nexora-compiler/nexora/dialects/__init__.py` | Updated package docstring | 13 | ✅ Production |
-| `nexora-compiler/tests/test_rvv_dialect.py` | RVV tests (52 test cases across all precisions) | ~680 | ✅ Production |
-| `nexora-compiler/tests/test_gemmini_dialect.py` | Gemmini tests (41 test cases incl. E2E patterns) | ~530 | ✅ Production |
+| File | Purpose | Quality |
+|:---|:---|:---|
+| `nexora/dialects/rvv.py` | RVV dialect — **24 ops, 8 types**, SEW/LMUL legality model | ✅ Production |
+| `nexora/dialects/gemmini.py` | Gemmini systolic array — 10 ops, 3 address types, `GemminiHWConfig` | ✅ Production |
+| `tests/test_rvv_dialect.py` | RVV unit + negative + pipeline tests (**65**) | ✅ Production |
+| `tests/test_gemmini_dialect.py` | Gemmini unit + negative + E2E sequence tests (**61**) | ✅ Production |
+| `tests/test_ir_roundtrip.py` | **42 tests** — every op print→parse→print, with coverage enforcement | ✅ Production |
+
+### RVV op inventory (24)
+
+| Group | Count | Ops |
+|:---|:---|:---|
+| Configuration | 1 | `vsetvli` |
+| FP32 | 9 | `vle32`, `vlse32`, `vse32`, `vfmacc.vf`, `vfmv.v.f`, `vfadd.vv`, `vfmul.vf`, `vfmax.vf`, `vfmin.vf` |
+| FP16 | 5 | `vle16`, `vse16`, `vfmacc.vf`, `vfmv.v.f`, `vfwcvt.f.f` |
+| INT8 | 3 | `vle8`, `vse8`, `vmv.v.x` |
+| Widening/narrowing | 3 | `vmv.v.x.i16m2`, `vwmacc.vx.i16m2`, `vnclip.wx.i8m1` |
+| INT32 | 3 | `vle32.i32m1`, `vse32.i32m1`, `vmv.v.x.i32m1` |
+
+---
+
+## Defects Found and Fixed (2026-07-25 hardening pass)
+
+The previous tracker claimed "93/93 tests passing". Actual state was 103 passing,
+1 failing, and seven further defects that no existing test could have caught.
+Defects 2, 3 and 8 were each invisible to the test suite as it stood: two
+because nothing exercised the code path, one because `verify()` cannot detect
+malformed IR that only a parser would reject.
+
+| # | Defect | Root cause | Impact if shipped |
+|:--|:---|:---|:---|
+| 1 | `test_quantized_int8_gemm_pattern` failing | Incomplete type-hardening pass left an `IndexType()` where `Vse8I8M1Op` requires `memref<?xi8>` | Red suite |
+| 2 | **Package was never installable** | `pyproject.toml` lacked `[tool.hatch.build.targets.wheel]`; dist name `nexora-compiler` ≠ package dir `nexora`, so hatchling's heuristic hard-failed | Documented install command failed; imports only worked via pytest's `sys.path` injection |
+| 3 | **All RVV memref IR was unparseable** | `MemRefType(ty, [-1])` prints `memref<-1xf32>`; MLIR spells a dynamic dim `?` = `DYNAMIC_INDEX` (INT64_MIN). `verify()` cannot detect this — only a parse can | Would have blocked Phase 3 entirely: no `.mlir` files, no `mlir-opt` interop, no file-based tests |
+| 4 | Signature-variance violation ×11 | Hand-written `parse_parameters(cls, parser: Parser)` narrowed the base's `AttrParser` parameter. All 22 overrides were redundant — the base already handles zero-parameter attributes | Type errors; 22 lines of misleading boilerplate |
+| 5 | Illegal SEW/LMUL accepted | No check that SEW/LMUL ≤ ELEN. `e64mf8` verified cleanly but `__riscv_vsetvl_e64mf8` does not exist | Compiler would emit C that fails to build |
+| 6 | No way to init an INT16 accumulator | `vwmacc` accumulates into an existing `vint16m2_t` with no op to materialise a zeroed one | Quantized pipeline had no legal entry point; the test faked it with four disconnected blocks |
+| 7 | Overclaimed INT32 accumulation | Docstrings described an INT32 accumulation path with no ops implementing it | Silent numerical overflow on long-k layers |
+| 8 | `max_tiles_in_spad(tile_dim=0)` returned 256 | `td = tile_dim or self.dim` — `0` is falsy, so an explicit zero silently fell back to the default dimension. The `<= 0` guard was only reachable via a *negative* value | Tiling optimizer would get a plausible-looking count for an invalid candidate instead of an error |
+
+---
+
+## Toolchain — Verified 2026-07-25
+
+`bash nexora-compiler/scripts/verify_toolchain.sh` → **17 passed, 0 failed, 1 documented warning.**
+`IR → emitc → C → riscv64 → QEMU` is proven end to end.
+
+| Precision | Clang 20 | GCC 13 | QEMU 8.2.2 execution |
+|:---|:---:|:---:|:---|
+| FP32 | ✅ | ✅ | ✅ VLEN 128 (`vl=4`) + 256 (`vl=8`) |
+| INT8 | ✅ | ✅ | ✅ VLEN 128 (`vl=16`) + 256 (`vl=32`) |
+| FP16 | ✅ compile | ❌ no `vfloat16m1_t` | ⚠️ not executable — QEMU lacks `zvfh` |
+
+### Findings that constrain Phase 3
+
+These came out of running real kernels rather than reading docs, and each is
+a design input for the micro-kernel generator and the RVV→EmitC pass:
+
+1. **Kernels must strip-mine.** `vsetvl` returns `min(avl, VLMAX)`, not the
+   requested length. A kernel assuming one vector covers the array passes at
+   VLEN=256 and silently corrupts at VLEN=128. The generator must emit
+   `for (i = 0; i < n; i += vl) { vl = vsetvl(n - i); ... }`.
+2. **`vnclip` has two incompatible signatures.** Clang 20 takes an explicit
+   `vxrm` (RVV 1.0 form); GCC 13 takes three arguments and reads the CSR, and
+   does not declare `__RISCV_VXRM_RNU`. No single source form compiles on
+   both, so the lowering pass must branch on target compiler when emitting
+   `VnclipWxI8M1Op`'s `rounding_mode` property.
+3. **FP16 numerics are unvalidated.** Clang compiles our FP16 ops correctly,
+   confirming the type model and intrinsic names, but QEMU 8.2.2 cannot
+   execute them (SIGILL even on `-cpu max`). Unblocked by QEMU ≥ 9.x or real
+   `zvfh` hardware. `verify_toolchain.sh` probes at runtime and will begin
+   executing FP16 automatically once available.
+4. **Capability probes must consume their result.** A probe that discards its
+   output gets dead-code-eliminated at `-O2`, executes nothing, exits 0, and
+   reports the capability as present. Cost us one false "ready".
+
+---
+
+## Known Limitations (deliberate, documented)
+
+| Limitation | Detail | Blocks |
+|:---|:---|:---|
+| **No INT32 accumulation chain** | Quantized accumulation terminates at INT16. Safe while `k·127² ≤ 32767`; long-k layers (BERT k=512) need `vwmacc_vx_i32m2` over `vint16m1_t` plus a `vint32m2_t` type | Phase 5 quantization of transformers |
+| **FP16 execution unvalidated** | Compiles under Clang 20; QEMU 8.2.2 cannot run it. Needs QEMU ≥ 9.x or hardware | FP16 numerical validation only |
+| **FP16 requires Clang** | GCC 13.2 (all Ubuntu 24.04 offers) has no `vfloat16m1_t` at all | Nothing — Clang is primary |
+| **Ops use generic assembly format** | IR prints as `"rvv.vsetvli"(%0) <{...}>`, not the prettier `rvv.vsetvli %avl {sew=...}` shown in some docstrings. Round-trips correctly either way | Readability only |
+| **No custom `assembly_format`** | Deferred — worth adding when hand-written `.mlir` test fixtures appear in Phase 3 | Nothing yet |
+
+---
+
+## Open Items
+
+1. **Licensing mismatch.** The decision recorded above is "source-available with dual license", but `LICENSE` and `pyproject.toml` both say **MIT** — the most permissive option, which does not gate enterprise features. This is a business decision, not a code fix; it needs an explicit call before any external release.
+2. **RISC-V board acquisition** — still deferred to Phase 4. QEMU covers correctness but cannot validate the performance claims (10–140% over OpenBLAS) that the strategy rests on.
 
 ---
 
 ## Architecture Notes
 
-- **Framework**: xDSL (Python-native MLIR framework)
-- **Pipeline**: PyTorch → torch-mlir → linalg → scf+arith+memref → custom RVV/Gemmini dialects → emitc → C code
+- **Framework**: xDSL 0.69.0 (Python-native MLIR framework)
+- **Pipeline**: PyTorch → torch-mlir → linalg → scf+arith+memref → custom RVV/Gemmini dialects → emitc → C
 - **Output**: Human-readable C with RVV intrinsics (auditable, certifiable)
-- **Cross-compiler**: riscv64-unknown-linux-gnu-gcc with `-march=rv64gcv`
-- **Simulation**: QEMU with RVV support (until real hardware in Phase 4)
+- **Cross-compiler**: Clang 20 primary (`-march=rv64gcv`, `rv64gcv_zvfh` for FP16); GCC 13.2 cross-check
+- **Simulation**: QEMU 8.2.2, VLEN 128 and 256 to prove vector-length agnosticism
+
+### Why the RVV dialect models C intrinsics, not assembly
+
+Deliberate divergence from xDSL's built-in `riscv` dialect, which models
+assembly-level instructions with register types. Ours models the **C intrinsic
+API** (`vfloat32m1_t`, `__riscv_vfmacc_vf_f32m1`) so the downstream C compiler
+handles register allocation and scheduling, and so our output is auditable C —
+a requirement for defense and medical certification.
+
+### Why `VsetvliOp` is `Pure`
+
+The underlying `vsetvli` instruction is not pure — it writes the vtype/vl CSRs.
+But we model the *intrinsic* `__riscv_vsetvl_e32m1(avl)`, a pure query returning
+how many elements the hardware will process. Each RVV intrinsic carries its own
+`vl` argument, so the C compiler re-establishes vtype per operation and there is
+no cross-op CSR state for us to invalidate. Safe to CSE and DCE at our level.
 
 ---
 
@@ -83,10 +208,14 @@ Nexora is an MLIR/xDSL-based compiler stack that lowers PyTorch/ONNX neural netw
 
 | Component | Technology | Version |
 |:---|:---|:---|
-| Compiler framework | xDSL | ≥ 0.24.0 |
-| IR infrastructure | MLIR (via xDSL) | — |
-| Language | Python | ≥ 3.10 |
+| Compiler framework | xDSL | 0.69.0 (pinned `>=0.24.0,<0.70.0`) |
+| Language | Python | 3.10 floor, 3.13 primary |
 | Build system | Hatchling | — |
-| Testing | pytest | ≥ 7.0 |
-| Type checking | Pyright | ≥ 1.1.350 |
-| Dev environment | Windows + WSL2 (Ubuntu) | — |
+| Testing | pytest | 9.1.1 |
+| Type checking | Pyright | basic mode configured; also passes strict |
+| Linting | Ruff | E, F, I, UP, B, SIM, RUF |
+| Coverage | pytest-cov | 100% on `nexora/` |
+| MLIR tools | LLVM/MLIR | 20.1.2 |
+| RISC-V compilers | Clang / GCC | 20.1.2 / 13.2.0 |
+| Simulator | QEMU | 8.2.2 |
+| Dev environment | Windows + WSL2 Ubuntu 24.04 | — |
