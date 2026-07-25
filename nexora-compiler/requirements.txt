@@ -1,7 +1,13 @@
 # Nexora Compiler core dependencies
-xdsl>=0.24.0
+xdsl>=0.24.0,<0.70.0
 numpy>=1.24.0
 
 # Development dependencies
+# Keep in sync with [project.optional-dependencies].dev in pyproject.toml —
+# `pip install -e ".[dev]"` is the supported path; this file exists for
+# environments that predate or cannot use editable installs.
 pytest>=7.0
 pytest-cov>=4.0
+pyright>=1.1.350
+ruff>=0.6.0
+build>=1.2.0

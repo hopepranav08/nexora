@@ -2,6 +2,14 @@
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+# The distribution is named `nexora-compiler` but the import package is
+# `nexora`. Hatchling's default file-selection heuristic only looks for a
+# directory matching the project name, so it must be told explicitly —
+# without this, both `pip install .` and `pip install -e .` fail with
+# "Unable to determine which files to ship inside the wheel".
+[tool.hatch.build.targets.wheel]
+packages = ["nexora"]
+
 [project]
 name = "nexora-compiler"
 version = "0.1.0"
@@ -23,7 +31,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "xdsl>=0.24.0",
+    "xdsl>=0.24.0,<0.70.0",
     "numpy>=1.24.0",
 ]
 
@@ -32,14 +40,56 @@ dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
     "pyright>=1.1.350",
+    "ruff>=0.6.0",
+    "build>=1.2.0",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-v --strict-markers --tb=short"
+addopts = "-v --strict-markers --tb=short -p no:cacheprovider"
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+src = ["nexora", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "F",    # pyflakes — unused imports/names, undefined references
+    "I",    # isort — deterministic import ordering
+    "UP",   # pyupgrade — keep syntax current with target-version
+    "B",    # flake8-bugbear — likely bugs and design problems
+    "SIM",  # flake8-simplify
+    "RUF",  # ruff-specific rules
+]
+ignore = [
+    # Non-ASCII characters are deliberate and load-bearing in this codebase:
+    # array geometry reads as "16×16", docstrings use "→" for lowering
+    # pipelines and "≤" for spec constraints, and GemminiHWConfig.__repr__
+    # prints "mesh=16×16" to match how the hardware is described everywhere
+    # else in the project. Rewriting these as ASCII would make the hardware
+    # documentation harder to read, not easier. RUF001/2/3 are the string,
+    # docstring and comment variants of the same check.
+    "RUF001",
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ruff.lint.isort]
+# `nexora` is this project, not a third-party dependency — without this it
+# sorts alphabetically next to `xdsl` instead of into its own section.
+known-first-party = ["nexora"]
+
+[tool.ruff.lint.per-file-ignores]
+# Test modules pin expected IR as inline text; wrapping those strings to
+# 88 columns would obscure what is being asserted.
+"tests/*" = ["E501"]
 
 [tool.pyright]
 pythonVersion = "3.10"
+venvPath = "."
+venv = ".venv"
 typeCheckingMode = "basic"
 reportMissingImports = true
 reportMissingTypeStubs = false

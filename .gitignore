@@ -10,8 +10,13 @@ build/
 .eggs/
 
 # Virtual environments
+# .venv is the Windows environment, .venv-linux the WSL one; they cannot be
+# shared because each holds platform-specific executables. The glob covers
+# both plus any future per-target variant. (venv writes its own .gitignore
+# inside the directory, but relying on that alone is fragile.)
 venv/
 .venv/
+.venv-*/
 env/
 
 # IDE
