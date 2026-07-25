@@ -427,6 +427,12 @@ CEOF
 
 SYSROOT=/usr/riscv64-linux-gnu
 
+# These two are invoked indirectly, by name, through check_kernel's
+# $compiler parameter. ShellCheck cannot see that call edge and flags them:
+# 0.9.x reports the body as unreachable (SC2317), 0.11.x reports the function
+# as never invoked (SC2329). Both codes are listed so the script lints
+# cleanly across shellcheck versions.
+# shellcheck disable=SC2317,SC2329
 compile_clang() {
     "$RISCV_CLANG" --target=riscv64-unknown-linux-gnu \
         -march="$3" -mabi=lp64d \
@@ -435,6 +441,7 @@ compile_clang() {
         "$1" -o "$2" 2>"${2}.log"
 }
 
+# shellcheck disable=SC2317,SC2329
 compile_gcc() {
     "$RISCV_GCC" -march="$3" -mabi=lp64d -static -O2 \
         "$1" -o "$2" 2>"${2}.log"
@@ -447,7 +454,10 @@ compile_gcc() {
 check_kernel() {
     local label="$1" src="$2" march="$3" compiler="$4" mode="$5"
     local cpu_extra="${6:-}"
-    local binary="${WORKDIR}/$(basename "${src%.c}").${compiler}"
+    # Parameter expansion rather than $(basename ...): no subshell, and no
+    # `local` masking the exit status of a command substitution (SC2155).
+    local src_file="${src##*/}"
+    local binary="${WORKDIR}/${src_file%.c}.${compiler}"
 
     if ! "$compiler" "$src" "$binary" "$march"; then
         if [[ "$mode" == optional ]]; then
