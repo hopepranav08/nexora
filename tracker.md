@@ -104,11 +104,20 @@ CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) enforces all three o
 
 ## Defects Found and Fixed (2026-07-25 hardening pass)
 
-The previous tracker claimed "93/93 tests passing". Actual state was 103 passing,
-1 failing, and seven further defects that no existing test could have caught.
-Defects 2, 3 and 8 were each invisible to the test suite as it stood: two
-because nothing exercised the code path, one because `verify()` cannot detect
+The previous tracker recorded "93/93 tests passing", and that was **accurate
+for the last commit** (`eb46df5`) — verified by re-running the suite at that
+commit. The gap was that the working tree had drifted ahead of it: an
+unfinished type-hardening pass, uncommitted, had taken the suite to 104 tests
+with 1 failing and carried three latent defects in with it.
+
+Investigating that one failure surfaced eight defects in total. Three of them
+were invisible to the test suite as it stood — two because no test exercised
+the code path, and one because `verify()` structurally cannot detect
 malformed IR that only a parser would reject.
+
+The lesson worth keeping: the tracker was not lying, it was measuring a
+different tree than the one being worked in. Status is only meaningful when
+it names the commit it describes.
 
 | # | Defect | Root cause | Impact if shipped |
 |:--|:---|:---|:---|
