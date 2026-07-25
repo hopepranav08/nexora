@@ -1,0 +1,133 @@
+name: CI
+
+# The three gates Phase 1/2 hold themselves to: tests, types, lint.
+# Everything here runs on Linux and Windows because the project is developed
+# on Windows but its toolchain scripts and later phases target Linux —
+# a regression that only shows on one platform is a regression we would
+# otherwise find late.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  # A new push to a branch makes in-flight runs for that branch obsolete.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: nexora-compiler
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+        # 3.10 is the floor declared in pyproject; 3.13 is what the primary
+        # dev environment runs. Testing both ends catches syntax or typing
+        # features that quietly require a newer interpreter.
+        python-version: ["3.10", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: nexora-compiler/pyproject.toml
+
+      - name: Install package
+        # Editable install, matching how developers work. This also asserts
+        # the build backend is correctly configured — a missing
+        # [tool.hatch.build.targets.wheel] makes this step fail outright.
+        run: python -m pip install -e ".[dev]"
+
+      - name: Tests
+        run: python -m pytest
+
+      - name: Type check
+        run: python -m pyright
+
+      - name: Lint
+        run: python -m ruff check .
+
+  build:
+    name: build distribution
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install build
+          python -m build
+
+      - name: Verify the wheel contains the package and its type marker
+        # Guards two specific regressions: a build config that ships an empty
+        # wheel, and a lost py.typed marker (which would silently stop
+        # downstream consumers from seeing our type hints).
+        run: |
+          python -m pip install --quiet twine
+          python -m twine check dist/*
+          python - <<'PY'
+          import pathlib, zipfile, sys
+
+          wheels = list(pathlib.Path("dist").glob("*.whl"))
+          assert len(wheels) == 1, f"expected exactly one wheel, got {wheels}"
+
+          names = zipfile.ZipFile(wheels[0]).namelist()
+          required = [
+              "nexora/__init__.py",
+              "nexora/py.typed",
+              "nexora/dialects/rvv.py",
+              "nexora/dialects/gemmini.py",
+          ]
+          missing = [n for n in required if n not in names]
+          if missing:
+              sys.exit(f"wheel is missing: {missing}")
+          print(f"wheel OK: {wheels[0].name} ({len(names)} entries)")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexora-compiler-dist
+          path: nexora-compiler/dist/
+
+  shellcheck:
+    name: shellcheck toolchain scripts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lint shell scripts
+        # The setup/verify scripts are how a new machine becomes able to
+        # build for RISC-V; a quoting bug there is a broken environment.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends shellcheck
+          shellcheck scripts/*.sh
+
+      - name: Assert scripts are LF-terminated
+        # CRLF here fails at runtime under bash with an opaque error, and
+        # this repo is developed on Windows with autocrlf enabled.
+        run: |
+          for f in scripts/*.sh; do
+            if grep -qU $'\r' "$f"; then
+              echo "::error file=$f::CRLF line endings detected"
+              exit 1
+            fi
+          done
+          echo "all scripts are LF-terminated"
