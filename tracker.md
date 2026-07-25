@@ -26,6 +26,9 @@ Nexora is an MLIR/xDSL-based compiler stack that lowers PyTorch/ONNX neural netw
 | Licensing model | Source-available with dual license — **not yet reflected in code**, see Open Items | 2026-07-21 |
 | Primary RISC-V C compiler | **Clang 20** (GCC 13.2 as cross-check) — Ubuntu 24.04 has no GCC 14, and FP16/`zvfh` needs it | 2026-07-25 |
 | LLVM version | Pinned to major **20** — emitc→C output is not stable across majors | 2026-07-25 |
+| **Strategic differentiator** | **Certified compilation** — evidence bundles (parametric WCET, error bounds, traceability), *not* raw throughput. See plan v2 §2–3 | 2026-07-25 |
+| **Anchor vertical** | Both, sequenced: generic evidence layer → sonar CNN validation (NIO/Goa) → CEMILAC artefacts | 2026-07-25 |
+| **Licensing (resolved)** | **Open-core.** Dialects/codegen/runtime stay MIT (already public, and commoditized anyway); the evidence engine is commercial and lives in a separate repo | 2026-07-25 |
 
 ---
 
@@ -182,8 +185,41 @@ a design input for the micro-kernel generator and the RVV→EmitC pass:
 
 ## Open Items
 
-1. **Licensing mismatch.** The decision recorded above is "source-available with dual license", but `LICENSE` and `pyproject.toml` both say **MIT** — the most permissive option, which does not gate enterprise features. This is a business decision, not a code fix; it needs an explicit call before any external release.
-2. **RISC-V board acquisition** — still deferred to Phase 4. QEMU covers correctness but cannot validate the performance claims (10–140% over OpenBLAS) that the strategy rests on.
+1. ~~**Licensing mismatch**~~ — **Resolved 2026-07-25** as open-core. The MIT
+   code already public is the layer that should be open; the evidence engine
+   (unwritten, therefore unconstrained) is the commercial core and belongs in a
+   separate repository from its first commit.
+2. **RISC-V board acquisition — now urgent, no longer deferrable.** The v2
+   differentiator is a *timing* claim, and QEMU is not cycle-accurate, so the
+   central result cannot be validated in simulation. Buy **K230 (VLEN 128,
+   ~₹3,000)** and ideally **BananaPi F3 / SpaceMiT K1 (VLEN 256, ~₹5,000)**
+   before Phase 5 — the whole novelty is that one bound covers multiple vector
+   lengths, which needs two of them to demonstrate.
+3. **File a provisional patent before publishing.** Framing must survive
+   Indian Patents Act §3(k) ("computer programme per se"); needs an attorney.
+4. **INT32 accumulation chain is now on the critical path**, not a nicety —
+   Phase 7's error-bound engine cannot certify long-k layers without it.
+
+---
+
+## Strategic Note — plan v1 → v2 (2026-07-25)
+
+`implementation_plan.md` was rewritten after a literature review. v1 competed
+on RVV kernel throughput; that space closed during the time v1 was being
+written — [IREE's RISC-V microkernels](https://arxiv.org/html/2508.14899)
+report ~50× GenAI decode gains, and TVM/SiFive are actively investing. A small
+team without a hardware budget cannot win there.
+
+v2 competes on **certifiability**: emitting machine-checkable evidence
+(parametric WCET bounds, numerical error bounds on the lowered IR, memory
+certificates, DO-178C-style traceability) alongside the code. Verifiers prove
+things about idealized networks; compilers emit code with no evidence at all.
+Nothing bridges the two, and that bridge is exactly what CEMILAC and DRDO
+require.
+
+Two factual errors in v1 were corrected: the CGO '25 paper is by **Lei,
+Martínez and Castelló** (not "Giner et al."), and reports **10–35%** over
+OpenBLAS (not 10–140%).
 
 ---
 
