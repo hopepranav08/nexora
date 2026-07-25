@@ -39,22 +39,19 @@ References:
 
 from __future__ import annotations
 
-from xdsl.dialects.builtin import IndexType, IntegerAttr, IntegerType, StringAttr, i64
-from xdsl.ir import Attribute, Dialect, ParametrizedAttribute, TypeAttribute
+from dataclasses import dataclass
+
+from xdsl.dialects.builtin import IndexType, IntegerAttr, StringAttr, i64
+from xdsl.ir import Dialect, ParametrizedAttribute, SSAValue, TypeAttribute
 from xdsl.irdl import (
     IRDLOperation,
     irdl_attr_definition,
     irdl_op_definition,
     operand_def,
-    opt_prop_def,
     prop_def,
-    result_def,
     traits_def,
 )
-from xdsl.parser import Parser
-from xdsl.printer import Printer
-from xdsl.traits import Pure
-
+from xdsl.utils.exceptions import VerifyException
 
 # =============================================================================
 # Gemmini Address Types
@@ -80,13 +77,6 @@ class ScratchpadAddrType(ParametrizedAttribute, TypeAttribute):
 
     name = "gemmini.spad_addr"
 
-    def print_parameters(self, printer: Printer) -> None:
-        pass
-
-    @classmethod
-    def parse_parameters(cls, parser: Parser) -> tuple[()]:
-        return ()
-
 
 @irdl_attr_definition
 class AccumulatorAddrType(ParametrizedAttribute, TypeAttribute):
@@ -102,12 +92,12 @@ class AccumulatorAddrType(ParametrizedAttribute, TypeAttribute):
 
     name = "gemmini.acc_addr"
 
-    def print_parameters(self, printer: Printer) -> None:
-        pass
 
-    @classmethod
-    def parse_parameters(cls, parser: Parser) -> tuple[()]:
-        return ()
+@irdl_attr_definition
+class DramAddrType(ParametrizedAttribute, TypeAttribute):
+    """Opaque target address in DRAM, used by Gemmini DMA operations."""
+
+    name = "gemmini.dram_addr"
 
 
 # =============================================================================
@@ -191,19 +181,17 @@ class ConfigExOp(IRDLOperation):
         valid_activation = {"none", "relu", "relu6"}
 
         if self.dataflow.data not in valid_dataflow:
-            from xdsl.utils.exceptions import VerifyException
-
             raise VerifyException(
                 f"Invalid dataflow '{self.dataflow.data}', "
                 f"expected one of {valid_dataflow}"
             )
         if self.activation.data not in valid_activation:
-            from xdsl.utils.exceptions import VerifyException
-
             raise VerifyException(
                 f"Invalid activation '{self.activation.data}', "
                 f"expected one of {valid_activation}"
             )
+        if self.sys_shift.value.data < 0 or self.acc_shift.value.data < 0:
+            raise VerifyException("Gemmini shift parameters must be non-negative")
 
 
 @irdl_op_definition
@@ -230,7 +218,7 @@ class ConfigLdOp(IRDLOperation):
 
     traits = traits_def()
 
-    def __init__(self, stride: Attribute):
+    def __init__(self, stride: SSAValue):
         super().__init__(
             operands=[stride],
             result_types=[],
@@ -257,7 +245,7 @@ class ConfigStOp(IRDLOperation):
 
     traits = traits_def()
 
-    def __init__(self, stride: Attribute):
+    def __init__(self, stride: SSAValue):
         super().__init__(
             operands=[stride],
             result_types=[],
@@ -295,8 +283,8 @@ class MvinOp(IRDLOperation):
 
     name = "gemmini.mvin"
 
-    dram_addr = operand_def(IndexType)
-    spad_addr = operand_def(IndexType)
+    dram_addr = operand_def(DramAddrType)
+    spad_addr = operand_def(ScratchpadAddrType)
 
     rows = prop_def(IntegerAttr)
     cols = prop_def(IntegerAttr)
@@ -305,8 +293,8 @@ class MvinOp(IRDLOperation):
 
     def __init__(
         self,
-        dram_addr: Attribute,
-        spad_addr: Attribute,
+        dram_addr: SSAValue,
+        spad_addr: SSAValue,
         rows: int | IntegerAttr = 16,
         cols: int | IntegerAttr = 16,
     ):
@@ -323,14 +311,10 @@ class MvinOp(IRDLOperation):
 
     def verify_(self) -> None:
         if self.rows.value.data <= 0:
-            from xdsl.utils.exceptions import VerifyException
-
             raise VerifyException(
                 f"rows must be positive, got {self.rows.value.data}"
             )
         if self.cols.value.data <= 0:
-            from xdsl.utils.exceptions import VerifyException
-
             raise VerifyException(
                 f"cols must be positive, got {self.cols.value.data}"
             )
@@ -353,8 +337,8 @@ class MvoutOp(IRDLOperation):
 
     name = "gemmini.mvout"
 
-    dram_addr = operand_def(IndexType)
-    acc_addr = operand_def(IndexType)
+    dram_addr = operand_def(DramAddrType)
+    acc_addr = operand_def(AccumulatorAddrType)
 
     rows = prop_def(IntegerAttr)
     cols = prop_def(IntegerAttr)
@@ -363,8 +347,8 @@ class MvoutOp(IRDLOperation):
 
     def __init__(
         self,
-        dram_addr: Attribute,
-        acc_addr: Attribute,
+        dram_addr: SSAValue,
+        acc_addr: SSAValue,
         rows: int | IntegerAttr = 16,
         cols: int | IntegerAttr = 16,
     ):
@@ -381,14 +365,10 @@ class MvoutOp(IRDLOperation):
 
     def verify_(self) -> None:
         if self.rows.value.data <= 0:
-            from xdsl.utils.exceptions import VerifyException
-
             raise VerifyException(
                 f"rows must be positive, got {self.rows.value.data}"
             )
         if self.cols.value.data <= 0:
-            from xdsl.utils.exceptions import VerifyException
-
             raise VerifyException(
                 f"cols must be positive, got {self.cols.value.data}"
             )
@@ -436,12 +416,12 @@ class PreloadOp(IRDLOperation):
 
     name = "gemmini.preload"
 
-    bd_addr = operand_def(IndexType)
-    c_addr = operand_def(IndexType)
+    bd_addr = operand_def(ScratchpadAddrType)
+    c_addr = operand_def(AccumulatorAddrType)
 
     traits = traits_def()
 
-    def __init__(self, bd_addr: Attribute, c_addr: Attribute):
+    def __init__(self, bd_addr: SSAValue, c_addr: SSAValue):
         super().__init__(
             operands=[bd_addr, c_addr],
             result_types=[],
@@ -474,12 +454,12 @@ class ComputePreloadedOp(IRDLOperation):
 
     name = "gemmini.compute_preloaded"
 
-    a_addr = operand_def(IndexType)
-    bd_addr = operand_def(IndexType)
+    a_addr = operand_def(ScratchpadAddrType)
+    bd_addr = operand_def(ScratchpadAddrType)
 
     traits = traits_def()
 
-    def __init__(self, a_addr: Attribute, bd_addr: Attribute):
+    def __init__(self, a_addr: SSAValue, bd_addr: SSAValue):
         super().__init__(
             operands=[a_addr, bd_addr],
             result_types=[],
@@ -508,12 +488,12 @@ class ComputeAccumulatedOp(IRDLOperation):
 
     name = "gemmini.compute_accumulated"
 
-    a_addr = operand_def(IndexType)
-    bd_addr = operand_def(IndexType)
+    a_addr = operand_def(ScratchpadAddrType)
+    bd_addr = operand_def(ScratchpadAddrType)
 
     traits = traits_def()
 
-    def __init__(self, a_addr: Attribute, bd_addr: Attribute):
+    def __init__(self, a_addr: SSAValue, bd_addr: SSAValue):
         super().__init__(
             operands=[a_addr, bd_addr],
             result_types=[],
@@ -584,6 +564,10 @@ class FlushOp(IRDLOperation):
             properties={"skip": skip},
         )
 
+    def verify_(self) -> None:
+        if self.skip.value.data < 0:
+            raise VerifyException("Gemmini flush skip must be non-negative")
+
 
 # =============================================================================
 # Gemmini Hardware Configuration (Compile-Time Constants)
@@ -595,6 +579,7 @@ class FlushOp(IRDLOperation):
 # sizes and memory allocation strategies.
 
 
+@dataclass(frozen=True)
 class GemminiHWConfig:
     """
     Hardware parameters for a specific Gemmini accelerator instance.
@@ -621,28 +606,37 @@ class GemminiHWConfig:
         dataflow: Default dataflow mode ("WS" or "OS").
     """
 
-    def __init__(
-        self,
-        mesh_rows: int = 16,
-        mesh_cols: int = 16,
-        tile_rows: int = 1,
-        tile_cols: int = 1,
-        spad_rows: int = 4096,
-        acc_rows: int = 1024,
-        input_type: str = "int8",
-        acc_type: str = "int32",
-        dataflow: str = "WS",
-    ):
-        self.mesh_rows = mesh_rows
-        self.mesh_cols = mesh_cols
-        self.tile_rows = tile_rows
-        self.tile_cols = tile_cols
-        self.dim = mesh_rows * tile_rows  # effective array dimension
-        self.spad_rows = spad_rows
-        self.acc_rows = acc_rows
-        self.input_type = input_type
-        self.acc_type = acc_type
-        self.dataflow = dataflow
+    mesh_rows: int = 16
+    mesh_cols: int = 16
+    tile_rows: int = 1
+    tile_cols: int = 1
+    spad_rows: int = 4096
+    acc_rows: int = 1024
+    input_type: str = "int8"
+    acc_type: str = "int32"
+    dataflow: str = "WS"
+
+    def __post_init__(self) -> None:
+        dimensions = (self.mesh_rows, self.mesh_cols, self.tile_rows, self.tile_cols)
+        if any(dimension <= 0 for dimension in dimensions):
+            raise ValueError("Gemmini mesh and tile dimensions must be positive")
+        if self.spad_rows <= 0 or self.acc_rows <= 0:
+            raise ValueError("Gemmini scratchpad and accumulator rows must be positive")
+        if self.mesh_rows * self.tile_rows != self.mesh_cols * self.tile_cols:
+            raise ValueError(
+                "Nexora currently supports square Gemmini array dimensions"
+            )
+        if self.input_type not in {"int8", "bf16", "fp32"}:
+            raise ValueError("Unsupported Gemmini input_type")
+        if self.acc_type not in {"int32", "fp32"}:
+            raise ValueError("Unsupported Gemmini acc_type")
+        if self.dataflow not in {"WS", "OS"}:
+            raise ValueError("Gemmini dataflow must be 'WS' or 'OS'")
+
+    @property
+    def dim(self) -> int:
+        """Effective (square) array dimension processed by one compute call."""
+        return self.mesh_rows * self.tile_rows
 
     @property
     def spad_size_bytes(self) -> int:
@@ -662,10 +656,19 @@ class GemminiHWConfig:
         return self.mesh_rows * self.mesh_cols * self.tile_rows * self.tile_cols
 
     def max_tiles_in_spad(self, tile_dim: int | None = None) -> int:
-        """How many square tiles of size dim×dim fit in the scratchpad."""
-        td = tile_dim or self.dim
-        rows_per_tile = td
-        return self.spad_rows // rows_per_tile
+        """
+        How many square tiles of size tile_dim×tile_dim fit in the scratchpad.
+
+        Defaults to this array's own `dim` when no tile size is given.
+        """
+        # `tile_dim or self.dim` would be wrong: 0 is falsy, so an explicit
+        # tile_dim=0 would silently fall back to self.dim and return a
+        # plausible-looking count instead of rejecting the input. Only None
+        # means "use the default".
+        td = self.dim if tile_dim is None else tile_dim
+        if td <= 0:
+            raise ValueError("tile_dim must be positive")
+        return self.spad_rows // td
 
     def __repr__(self) -> str:
         return (
@@ -718,5 +721,6 @@ Gemmini = Dialect(
     [
         ScratchpadAddrType,
         AccumulatorAddrType,
+        DramAddrType,
     ],
 )

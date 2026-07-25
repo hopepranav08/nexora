@@ -20,34 +20,34 @@ Coverage:
 from __future__ import annotations
 
 import pytest
-
 from xdsl.context import Context
 from xdsl.dialects.builtin import IndexType
 from xdsl.ir import Block
 from xdsl.utils.exceptions import VerifyException
 
 from nexora.dialects.gemmini import (
-    Gemmini,
-    # Types
-    ScratchpadAddrType,
+    DEFAULT_GEMMINI_CONFIG,
     AccumulatorAddrType,
+    ComputeAccumulatedOp,
+    ComputePreloadedOp,
     # Configuration
     ConfigExOp,
     ConfigLdOp,
     ConfigStOp,
+    DramAddrType,
+    # Synchronization
+    FenceOp,
+    FlushOp,
+    Gemmini,
+    # Hardware config
+    GemminiHWConfig,
     # Data movement
     MvinOp,
     MvoutOp,
     # Compute
     PreloadOp,
-    ComputePreloadedOp,
-    ComputeAccumulatedOp,
-    # Synchronization
-    FenceOp,
-    FlushOp,
-    # Hardware config
-    GemminiHWConfig,
-    DEFAULT_GEMMINI_CONFIG,
+    # Types
+    ScratchpadAddrType,
 )
 
 
@@ -81,6 +81,13 @@ class TestGemminiTypes:
         spad = ScratchpadAddrType()
         acc = AccumulatorAddrType()
         assert type(spad) is not type(acc)
+
+    def test_dram_addr_type(self) -> None:
+        """DRAM addresses are distinct from Gemmini-local address spaces."""
+        dram = DramAddrType()
+        assert dram.name == "gemmini.dram_addr"
+        assert type(dram) is not type(ScratchpadAddrType())
+        assert type(dram) is not type(AccumulatorAddrType())
 
 
 # =============================================================================
@@ -143,6 +150,12 @@ class TestConfigExOp:
         with pytest.raises(VerifyException, match="Invalid activation"):
             op.verify()
 
+    def test_negative_shifts_rejected(self) -> None:
+        """Hardware shift fields are unsigned and cannot be negative."""
+        op = ConfigExOp(sys_shift=-1)
+        with pytest.raises(VerifyException, match="non-negative"):
+            op.verify()
+
 
 class TestConfigLdOp:
     """Tests for the DMA load stride configuration."""
@@ -182,7 +195,7 @@ class TestMvinOp:
 
     def test_default_tile_size(self) -> None:
         """MvinOp defaults to 16×16 tile (matching our 16×16 array)."""
-        block = Block(arg_types=[IndexType(), IndexType()])
+        block = Block(arg_types=[DramAddrType(), ScratchpadAddrType()])
         dram_addr, spad_addr = block.args
 
         op = MvinOp(dram_addr, spad_addr)
@@ -193,7 +206,7 @@ class TestMvinOp:
 
     def test_custom_tile_size(self) -> None:
         """MvinOp accepts custom tile dimensions."""
-        block = Block(arg_types=[IndexType(), IndexType()])
+        block = Block(arg_types=[DramAddrType(), ScratchpadAddrType()])
         dram_addr, spad_addr = block.args
 
         op = MvinOp(dram_addr, spad_addr, rows=8, cols=8)
@@ -204,12 +217,33 @@ class TestMvinOp:
 
     def test_verification_passes(self) -> None:
         """MvinOp with valid dimensions passes verification."""
-        block = Block(arg_types=[IndexType(), IndexType()])
+        block = Block(arg_types=[DramAddrType(), ScratchpadAddrType()])
         dram_addr, spad_addr = block.args
 
         op = MvinOp(dram_addr, spad_addr, rows=16, cols=16)
         block.add_op(op)
         op.verify()
+
+    @pytest.mark.parametrize(
+        ("rows", "cols"),
+        [(0, 16), (16, 0), (-1, 16), (16, -1)],
+    )
+    def test_non_positive_dimensions_rejected(self, rows: int, cols: int) -> None:
+        """
+        A DMA transfer of zero or negative rows/cols is meaningless.
+
+        The tile dimensions become part of the RoCC command encoding, so an
+        out-of-range value would be silently truncated into a wrong-sized
+        transfer rather than failing loudly on hardware.
+        """
+        block = Block(arg_types=[DramAddrType(), ScratchpadAddrType()])
+        dram_addr, spad_addr = block.args
+
+        op = MvinOp(dram_addr, spad_addr, rows=rows, cols=cols)
+        block.add_op(op)
+
+        with pytest.raises(VerifyException, match="must be positive"):
+            op.verify()
 
 
 class TestMvoutOp:
@@ -217,7 +251,7 @@ class TestMvoutOp:
 
     def test_default_tile_size(self) -> None:
         """MvoutOp defaults to 16×16 tile."""
-        block = Block(arg_types=[IndexType(), IndexType()])
+        block = Block(arg_types=[DramAddrType(), AccumulatorAddrType()])
         dram_addr, acc_addr = block.args
 
         op = MvoutOp(dram_addr, acc_addr)
@@ -228,7 +262,7 @@ class TestMvoutOp:
 
     def test_custom_tile_size(self) -> None:
         """MvoutOp accepts custom tile dimensions."""
-        block = Block(arg_types=[IndexType(), IndexType()])
+        block = Block(arg_types=[DramAddrType(), AccumulatorAddrType()])
         dram_addr, acc_addr = block.args
 
         op = MvoutOp(dram_addr, acc_addr, rows=4, cols=16)
@@ -236,6 +270,21 @@ class TestMvoutOp:
 
         assert op.rows.value.data == 4
         assert op.cols.value.data == 16
+
+    @pytest.mark.parametrize(
+        ("rows", "cols"),
+        [(0, 16), (16, 0), (-1, 16), (16, -1)],
+    )
+    def test_non_positive_dimensions_rejected(self, rows: int, cols: int) -> None:
+        """Writing back zero or negative rows/cols is meaningless."""
+        block = Block(arg_types=[DramAddrType(), AccumulatorAddrType()])
+        dram_addr, acc_addr = block.args
+
+        op = MvoutOp(dram_addr, acc_addr, rows=rows, cols=cols)
+        block.add_op(op)
+
+        with pytest.raises(VerifyException, match="must be positive"):
+            op.verify()
 
 
 # =============================================================================
@@ -248,7 +297,7 @@ class TestPreloadOp:
 
     def test_basic_construction(self) -> None:
         """PreloadOp can be created with B and C addresses."""
-        block = Block(arg_types=[IndexType(), IndexType()])
+        block = Block(arg_types=[ScratchpadAddrType(), AccumulatorAddrType()])
         bd_addr, c_addr = block.args
 
         op = PreloadOp(bd_addr, c_addr)
@@ -262,7 +311,7 @@ class TestComputePreloadedOp:
 
     def test_basic_construction(self) -> None:
         """ComputePreloadedOp can be created."""
-        block = Block(arg_types=[IndexType(), IndexType()])
+        block = Block(arg_types=[ScratchpadAddrType(), ScratchpadAddrType()])
         a_addr, bd_addr = block.args
 
         op = ComputePreloadedOp(a_addr, bd_addr)
@@ -276,7 +325,7 @@ class TestComputeAccumulatedOp:
 
     def test_basic_construction(self) -> None:
         """ComputeAccumulatedOp can be created."""
-        block = Block(arg_types=[IndexType(), IndexType()])
+        block = Block(arg_types=[ScratchpadAddrType(), ScratchpadAddrType()])
         a_addr, bd_addr = block.args
 
         op = ComputeAccumulatedOp(a_addr, bd_addr)
@@ -312,6 +361,11 @@ class TestFlushOp:
         """FlushOp accepts a custom skip count."""
         op = FlushOp(skip=5)
         assert op.skip.value.data == 5
+
+    def test_negative_skip_rejected(self) -> None:
+        op = FlushOp(skip=-1)
+        with pytest.raises(VerifyException, match="non-negative"):
+            op.verify()
 
 
 # =============================================================================
@@ -375,6 +429,25 @@ class TestGemminiHWConfig:
         # Each 16×16 tile uses 16 rows, so 4096/16 = 256 tiles
         assert cfg.max_tiles_in_spad() == 256
 
+    def test_max_tiles_in_spad_custom_tile_dim(self) -> None:
+        """An explicit tile_dim overrides the array's own dimension."""
+        cfg = GemminiHWConfig(mesh_rows=16, tile_rows=1, spad_rows=4096)
+        assert cfg.max_tiles_in_spad(tile_dim=32) == 128
+
+    @pytest.mark.parametrize("tile_dim", [0, -1])
+    def test_max_tiles_in_spad_rejects_non_positive(self, tile_dim: int) -> None:
+        """
+        A non-positive tile_dim is rejected rather than dividing by zero.
+
+        The tiling optimizer calls this while searching candidate tile sizes,
+        so a bad candidate must fail loudly instead of raising an opaque
+        ZeroDivisionError from inside the search.
+        """
+        cfg = GemminiHWConfig(mesh_rows=16, tile_rows=1, spad_rows=4096)
+
+        with pytest.raises(ValueError, match="tile_dim must be positive"):
+            cfg.max_tiles_in_spad(tile_dim=tile_dim)
+
     def test_custom_config(self) -> None:
         """Custom configuration can be created."""
         cfg = GemminiHWConfig(
@@ -385,6 +458,21 @@ class TestGemminiHWConfig:
         assert cfg.dim == 32
         assert cfg.peak_ops_per_cycle == 1024
         assert cfg.dataflow == "OS"
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"mesh_rows": 0},
+            {"spad_rows": 0},
+            {"mesh_rows": 16, "mesh_cols": 8},
+            {"input_type": "float64"},
+            {"acc_type": "int16"},
+            {"dataflow": "invalid"},
+        ],
+    )
+    def test_invalid_configs_rejected(self, kwargs: dict[str, object]) -> None:
+        with pytest.raises(ValueError):
+            GemminiHWConfig(**kwargs)  # type: ignore[arg-type]
 
     def test_repr(self) -> None:
         """Config has a readable string representation."""
@@ -435,6 +523,7 @@ class TestDialectRegistration:
         expected = {
             "gemmini.spad_addr",
             "gemmini.acc_addr",
+            "gemmini.dram_addr",
         }
         assert type_names == expected
 
@@ -474,15 +563,15 @@ class TestEndToEndGemmini:
         """
         block = Block(
             arg_types=[
-                IndexType(),  # dram_addr_a
-                IndexType(),  # dram_addr_b
-                IndexType(),  # dram_addr_c
-                IndexType(),  # spad_addr_a (row 0)
-                IndexType(),  # spad_addr_b (row 16)
-                IndexType(),  # acc_addr_c (row 0)
+                DramAddrType(),  # dram_addr_a
+                DramAddrType(),  # dram_addr_b
+                DramAddrType(),  # dram_addr_c
+                ScratchpadAddrType(),  # spad_addr_a (row 0)
+                ScratchpadAddrType(),  # spad_addr_b (row 16)
+                AccumulatorAddrType(),  # acc_addr_c (row 0)
                 IndexType(),  # load_stride (bytes)
                 IndexType(),  # store_stride (bytes)
-                IndexType(),  # garbage_addr (padding)
+                ScratchpadAddrType(),  # garbage_addr (padding)
             ]
         )
         (dram_a, dram_b, dram_c, sp_a, sp_b, acc_c,
@@ -542,12 +631,12 @@ class TestEndToEndGemmini:
         """
         block = Block(
             arg_types=[
-                IndexType(),  # sp_a_tile0
-                IndexType(),  # sp_a_tile1
-                IndexType(),  # sp_b_tile0
-                IndexType(),  # sp_b_tile1
-                IndexType(),  # acc_c
-                IndexType(),  # garbage
+                ScratchpadAddrType(),  # sp_a_tile0
+                ScratchpadAddrType(),  # sp_a_tile1
+                ScratchpadAddrType(),  # sp_b_tile0
+                ScratchpadAddrType(),  # sp_b_tile1
+                AccumulatorAddrType(),  # acc_c
+                ScratchpadAddrType(),  # garbage
             ]
         )
         sp_a0, sp_a1, sp_b0, sp_b1, acc_c, garbage = block.args
@@ -576,7 +665,7 @@ class TestEndToEndGemmini:
         config_ex is applied during mvout (hardware-fused activation).
         """
         block = Block(
-            arg_types=[IndexType(), IndexType(), IndexType()]
+            arg_types=[DramAddrType(), AccumulatorAddrType(), IndexType()]
         )
         dram_c, acc_c, st_stride = block.args
 
