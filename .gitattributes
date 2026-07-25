@@ -1,0 +1,32 @@
+# Line-ending policy.
+#
+# This repository is developed on Windows but its shell scripts run under
+# WSL/Linux, and git on this machine has autocrlf enabled — it reported
+# "LF will be replaced by CRLF" when staging. A shell script checked out
+# with CRLF fails at runtime with the classic `bash: $'\r': command not
+# found`, so LF must be enforced explicitly rather than left to autocrlf.
+
+# Let git decide for text it does not otherwise know about.
+* text=auto
+
+# Must stay LF — executed by bash inside WSL.
+*.sh text eol=lf
+
+# Must stay LF — consumed by Linux tooling (mlir-opt/mlir-translate) and
+# compared byte-for-byte against printer output in the round-trip tests.
+*.mlir text eol=lf
+*.py   text eol=lf
+
+# Windows-native tooling.
+*.ps1  text eol=crlf
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+
+# Binary — never touch.
+*.png  binary
+*.jpg  binary
+*.pdf  binary
+*.o    binary
+*.a    binary
+*.bin  binary
+*.elf  binary
