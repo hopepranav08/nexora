@@ -20,8 +20,9 @@ Supported precisions (for quantization-from-the-beginning strategy):
     - FP32: Full-precision inference and training reference
     - FP16: Half-precision for power-efficient inference
     - INT8: Quantized inference for maximum performance-per-watt
-    - INT16: Intermediate precision for widening accumulation (INT8 × INT8)
-    - INT32: Accumulation precision for quantized GEMM outputs
+    - INT16: Widening accumulation target for INT8 × INT8 products
+    - INT32: Bias terms and wide partial-sum staging (see the INT32 section
+      for the current limits of the quantized accumulation chain)
 
 Reference:
     RISC-V Vector Extension Intrinsic Specification:
@@ -30,11 +31,18 @@ Reference:
 
 from __future__ import annotations
 
-from xdsl.dialects.builtin import IndexType, StringAttr
-from xdsl.ir import Attribute, Dialect, ParametrizedAttribute, TypeAttribute
+from xdsl.dialects.builtin import (
+    IndexType,
+    MemRefType,
+    StringAttr,
+    f16,
+    f32,
+    i8,
+    i16,
+    i32,
+)
+from xdsl.ir import Dialect, ParametrizedAttribute, SSAValue, TypeAttribute
 from xdsl.irdl import (
-    AnyOf,
-    BaseAttr,
     IRDLOperation,
     irdl_attr_definition,
     irdl_op_definition,
@@ -43,9 +51,52 @@ from xdsl.irdl import (
     result_def,
     traits_def,
 )
-from xdsl.parser import Parser
-from xdsl.printer import Printer
 from xdsl.traits import Pure
+from xdsl.utils.exceptions import VerifyException
+
+# =============================================================================
+# RVV Configuration Space
+# =============================================================================
+
+# Selected element width (SEW), in bits, keyed by its intrinsic-name suffix.
+SEW_BITS: dict[str, int] = {"e8": 8, "e16": 16, "e32": 32, "e64": 64}
+
+# Length multiplier (LMUL) as an exact fraction, keyed by intrinsic-name
+# suffix. Fractional LMUL ("mf2" = 1/2) uses less than one vector register.
+LMUL_FRACTIONS: dict[str, float] = {
+    "mf8": 0.125,
+    "mf4": 0.25,
+    "mf2": 0.5,
+    "m1": 1.0,
+    "m2": 2.0,
+    "m4": 4.0,
+    "m8": 8.0,
+}
+
+# ELEN — the widest element the vector unit supports, in bits. 64 for every
+# rv64gcv target Nexora currently supports (K230/C908, SpaceMiT K1).
+ELEN_BITS = 64
+
+
+def is_valid_sew_lmul(sew: str, lmul: str, elen: int = ELEN_BITS) -> bool:
+    """
+    Is this (SEW, LMUL) pair legal under the RVV specification?
+
+    The spec requires SEW/LMUL <= ELEN, because SEW/LMUL is the number of
+    bits each element occupies per vector register and no element may be
+    wider than ELEN. Illegal pairs have no corresponding C intrinsic —
+    `__riscv_vsetvl_e64mf8` simply does not exist — so emitting one would
+    produce C that fails to compile.
+
+    With ELEN=64 this admits:
+        e8  -> mf8 mf4 mf2 m1 m2 m4 m8
+        e16 ->     mf4 mf2 m1 m2 m4 m8
+        e32 ->         mf2 m1 m2 m4 m8
+        e64 ->             m1 m2 m4 m8
+    """
+    if sew not in SEW_BITS or lmul not in LMUL_FRACTIONS:
+        return False
+    return SEW_BITS[sew] / LMUL_FRACTIONS[lmul] <= elen
 
 
 # =============================================================================
@@ -66,13 +117,6 @@ class VectorTypeF32M1(ParametrizedAttribute, TypeAttribute):
 
     name = "rvv.vfloat32m1_t"
 
-    def print_parameters(self, printer: Printer) -> None:
-        pass
-
-    @classmethod
-    def parse_parameters(cls, parser: Parser) -> tuple[()]:
-        return ()
-
 
 @irdl_attr_definition
 class VectorTypeF32M2(ParametrizedAttribute, TypeAttribute):
@@ -85,13 +129,6 @@ class VectorTypeF32M2(ParametrizedAttribute, TypeAttribute):
     """
 
     name = "rvv.vfloat32m2_t"
-
-    def print_parameters(self, printer: Printer) -> None:
-        pass
-
-    @classmethod
-    def parse_parameters(cls, parser: Parser) -> tuple[()]:
-        return ()
 
 
 # =============================================================================
@@ -115,13 +152,6 @@ class VectorTypeF16M1(ParametrizedAttribute, TypeAttribute):
 
     name = "rvv.vfloat16m1_t"
 
-    def print_parameters(self, printer: Printer) -> None:
-        pass
-
-    @classmethod
-    def parse_parameters(cls, parser: Parser) -> tuple[()]:
-        return ()
-
 
 @irdl_attr_definition
 class VectorTypeF16M2(ParametrizedAttribute, TypeAttribute):
@@ -132,13 +162,6 @@ class VectorTypeF16M2(ParametrizedAttribute, TypeAttribute):
     """
 
     name = "rvv.vfloat16m2_t"
-
-    def print_parameters(self, printer: Printer) -> None:
-        pass
-
-    @classmethod
-    def parse_parameters(cls, parser: Parser) -> tuple[()]:
-        return ()
 
 
 # =============================================================================
@@ -162,13 +185,6 @@ class VectorTypeI8M1(ParametrizedAttribute, TypeAttribute):
 
     name = "rvv.vint8m1_t"
 
-    def print_parameters(self, printer: Printer) -> None:
-        pass
-
-    @classmethod
-    def parse_parameters(cls, parser: Parser) -> tuple[()]:
-        return ()
-
 
 @irdl_attr_definition
 class VectorTypeI8M4(ParametrizedAttribute, TypeAttribute):
@@ -181,13 +197,6 @@ class VectorTypeI8M4(ParametrizedAttribute, TypeAttribute):
     """
 
     name = "rvv.vint8m4_t"
-
-    def print_parameters(self, printer: Printer) -> None:
-        pass
-
-    @classmethod
-    def parse_parameters(cls, parser: Parser) -> tuple[()]:
-        return ()
 
 
 # =============================================================================
@@ -210,13 +219,6 @@ class VectorTypeI16M2(ParametrizedAttribute, TypeAttribute):
 
     name = "rvv.vint16m2_t"
 
-    def print_parameters(self, printer: Printer) -> None:
-        pass
-
-    @classmethod
-    def parse_parameters(cls, parser: Parser) -> tuple[()]:
-        return ()
-
 
 # =============================================================================
 # INT32 Vector Types (accumulation for quantized inference)
@@ -235,27 +237,6 @@ class VectorTypeI32M1(ParametrizedAttribute, TypeAttribute):
     """
 
     name = "rvv.vint32m1_t"
-
-    def print_parameters(self, printer: Printer) -> None:
-        pass
-
-    @classmethod
-    def parse_parameters(cls, parser: Parser) -> tuple[()]:
-        return ()
-
-
-# =============================================================================
-# Type Constraints
-# =============================================================================
-
-# Type constraint for any f32 vector type
-AnyVF32 = AnyOf((BaseAttr(VectorTypeF32M1), BaseAttr(VectorTypeF32M2)))
-
-# Type constraint for any f16 vector type
-AnyVF16 = AnyOf((BaseAttr(VectorTypeF16M1), BaseAttr(VectorTypeF16M2)))
-
-# Type constraint for any i8 vector type
-AnyVI8 = AnyOf((BaseAttr(VectorTypeI8M1), BaseAttr(VectorTypeI8M4)))
 
 
 # =============================================================================
@@ -291,11 +272,19 @@ class VsetvliOp(IRDLOperation):
     sew = prop_def(StringAttr)
     lmul = prop_def(StringAttr)
 
+    # Pure is correct *for the intrinsic API model*, which is worth spelling
+    # out because the underlying `vsetvli` instruction is emphatically not
+    # pure — it writes the vtype/vl CSRs. We model the C intrinsic
+    # `__riscv_vsetvl_e32m1(avl)`, which is a pure query returning how many
+    # elements the hardware will process. Each RVV intrinsic call carries its
+    # own `vl` argument, so the downstream C compiler re-establishes vtype
+    # per-operation; there is no cross-op CSR state for us to invalidate.
+    # This makes the op safely CSE-able and DCE-able at our IR level.
     traits = traits_def(Pure())
 
     def __init__(
         self,
-        avl: Attribute,
+        avl: SSAValue,
         sew: str | StringAttr = "e32",
         lmul: str | StringAttr = "m1",
     ):
@@ -311,20 +300,24 @@ class VsetvliOp(IRDLOperation):
         )
 
     def verify_(self) -> None:
-        valid_sew = {"e8", "e16", "e32", "e64"}
-        valid_lmul = {"m1", "m2", "m4", "m8", "mf2", "mf4", "mf8"}
-
-        if self.sew.data not in valid_sew:
-            from xdsl.utils.exceptions import VerifyException
-
+        if self.sew.data not in SEW_BITS:
             raise VerifyException(
-                f"Invalid sew '{self.sew.data}', expected one of {valid_sew}"
+                f"Invalid sew '{self.sew.data}', "
+                f"expected one of {set(SEW_BITS)}"
             )
-        if self.lmul.data not in valid_lmul:
-            from xdsl.utils.exceptions import VerifyException
-
+        if self.lmul.data not in LMUL_FRACTIONS:
             raise VerifyException(
-                f"Invalid lmul '{self.lmul.data}', expected one of {valid_lmul}"
+                f"Invalid lmul '{self.lmul.data}', "
+                f"expected one of {set(LMUL_FRACTIONS)}"
+            )
+        # Both values are individually legal, but not every pairing is.
+        if not is_valid_sew_lmul(self.sew.data, self.lmul.data):
+            raise VerifyException(
+                f"Illegal sew/lmul combination "
+                f"'{self.sew.data}{self.lmul.data}': SEW/LMUL "
+                f"({SEW_BITS[self.sew.data]}/"
+                f"{LMUL_FRACTIONS[self.lmul.data]}) exceeds ELEN "
+                f"({ELEN_BITS}); no such RVV intrinsic exists"
             )
 
     def intrinsic_name(self) -> str:
@@ -355,7 +348,7 @@ class Vle32F32M1Op(IRDLOperation):
 
     name = "rvv.vle32_v_f32m1"
 
-    base = operand_def(IndexType)
+    base = operand_def(MemRefType[f32])
     vl = operand_def(IndexType)
     result = result_def(VectorTypeF32M1)
 
@@ -363,8 +356,8 @@ class Vle32F32M1Op(IRDLOperation):
 
     def __init__(
         self,
-        base: Attribute,
-        vl: Attribute,
+        base: SSAValue,
+        vl: SSAValue,
     ):
         super().__init__(
             operands=[base, vl],
@@ -393,7 +386,7 @@ class Vlse32F32M1Op(IRDLOperation):
 
     name = "rvv.vlse32_v_f32m1"
 
-    base = operand_def(IndexType)
+    base = operand_def(MemRefType[f32])
     stride = operand_def(IndexType)
     vl = operand_def(IndexType)
     result = result_def(VectorTypeF32M1)
@@ -402,9 +395,9 @@ class Vlse32F32M1Op(IRDLOperation):
 
     def __init__(
         self,
-        base: Attribute,
-        stride: Attribute,
-        vl: Attribute,
+        base: SSAValue,
+        stride: SSAValue,
+        vl: SSAValue,
     ):
         super().__init__(
             operands=[base, stride, vl],
@@ -430,7 +423,7 @@ class Vse32F32M1Op(IRDLOperation):
 
     name = "rvv.vse32_v_f32m1"
 
-    base = operand_def(IndexType)
+    base = operand_def(MemRefType[f32])
     value = operand_def(VectorTypeF32M1)
     vl = operand_def(IndexType)
 
@@ -438,9 +431,9 @@ class Vse32F32M1Op(IRDLOperation):
 
     def __init__(
         self,
-        base: Attribute,
-        value: Attribute,
-        vl: Attribute,
+        base: SSAValue,
+        value: SSAValue,
+        vl: SSAValue,
     ):
         super().__init__(
             operands=[base, value, vl],
@@ -477,7 +470,7 @@ class VfmaccVfF32M1Op(IRDLOperation):
     name = "rvv.vfmacc_vf_f32m1"
 
     vd = operand_def(VectorTypeF32M1)
-    rs1 = operand_def(IndexType)  # scalar (passed as index, lowered to float*)
+    rs1 = operand_def(f32)
     vs2 = operand_def(VectorTypeF32M1)
     vl = operand_def(IndexType)
     result = result_def(VectorTypeF32M1)
@@ -486,10 +479,10 @@ class VfmaccVfF32M1Op(IRDLOperation):
 
     def __init__(
         self,
-        vd: Attribute,
-        rs1: Attribute,
-        vs2: Attribute,
-        vl: Attribute,
+        vd: SSAValue,
+        rs1: SSAValue,
+        vs2: SSAValue,
+        vl: SSAValue,
     ):
         super().__init__(
             operands=[vd, rs1, vs2, vl],
@@ -516,7 +509,7 @@ class VfmvVfF32M1Op(IRDLOperation):
 
     name = "rvv.vfmv_v_f_f32m1"
 
-    src = operand_def(IndexType)  # scalar value (lowered to float)
+    src = operand_def(f32)
     vl = operand_def(IndexType)
     result = result_def(VectorTypeF32M1)
 
@@ -524,8 +517,8 @@ class VfmvVfF32M1Op(IRDLOperation):
 
     def __init__(
         self,
-        src: Attribute,
-        vl: Attribute,
+        src: SSAValue,
+        vl: SSAValue,
     ):
         super().__init__(
             operands=[src, vl],
@@ -563,9 +556,9 @@ class VfaddVvF32M1Op(IRDLOperation):
 
     def __init__(
         self,
-        vs2: Attribute,
-        vs1: Attribute,
-        vl: Attribute,
+        vs2: SSAValue,
+        vs1: SSAValue,
+        vl: SSAValue,
     ):
         super().__init__(
             operands=[vs2, vs1, vl],
@@ -596,7 +589,7 @@ class VfmulVfF32M1Op(IRDLOperation):
     name = "rvv.vfmul_vf_f32m1"
 
     vs2 = operand_def(VectorTypeF32M1)
-    rs1 = operand_def(IndexType)  # scalar (lowered to float)
+    rs1 = operand_def(f32)
     vl = operand_def(IndexType)
     result = result_def(VectorTypeF32M1)
 
@@ -604,9 +597,9 @@ class VfmulVfF32M1Op(IRDLOperation):
 
     def __init__(
         self,
-        vs2: Attribute,
-        rs1: Attribute,
-        vl: Attribute,
+        vs2: SSAValue,
+        rs1: SSAValue,
+        vl: SSAValue,
     ):
         super().__init__(
             operands=[vs2, rs1, vl],
@@ -640,7 +633,7 @@ class VfmaxVfF32M1Op(IRDLOperation):
     name = "rvv.vfmax_vf_f32m1"
 
     vs2 = operand_def(VectorTypeF32M1)
-    rs1 = operand_def(IndexType)  # scalar (lowered to float, typically 0.0)
+    rs1 = operand_def(f32)
     vl = operand_def(IndexType)
     result = result_def(VectorTypeF32M1)
 
@@ -648,9 +641,9 @@ class VfmaxVfF32M1Op(IRDLOperation):
 
     def __init__(
         self,
-        vs2: Attribute,
-        rs1: Attribute,
-        vl: Attribute,
+        vs2: SSAValue,
+        rs1: SSAValue,
+        vl: SSAValue,
     ):
         super().__init__(
             operands=[vs2, rs1, vl],
@@ -683,7 +676,7 @@ class VfminVfF32M1Op(IRDLOperation):
     name = "rvv.vfmin_vf_f32m1"
 
     vs2 = operand_def(VectorTypeF32M1)
-    rs1 = operand_def(IndexType)  # scalar (lowered to float, e.g. 6.0)
+    rs1 = operand_def(f32)
     vl = operand_def(IndexType)
     result = result_def(VectorTypeF32M1)
 
@@ -691,9 +684,9 @@ class VfminVfF32M1Op(IRDLOperation):
 
     def __init__(
         self,
-        vs2: Attribute,
-        rs1: Attribute,
-        vl: Attribute,
+        vs2: SSAValue,
+        rs1: SSAValue,
+        vl: SSAValue,
     ):
         super().__init__(
             operands=[vs2, rs1, vl],
@@ -726,13 +719,13 @@ class Vle16F16M1Op(IRDLOperation):
 
     name = "rvv.vle16_v_f16m1"
 
-    base = operand_def(IndexType)
+    base = operand_def(MemRefType[f16])
     vl = operand_def(IndexType)
     result = result_def(VectorTypeF16M1)
 
     traits = traits_def()
 
-    def __init__(self, base: Attribute, vl: Attribute):
+    def __init__(self, base: SSAValue, vl: SSAValue):
         super().__init__(
             operands=[base, vl],
             result_types=[VectorTypeF16M1()],
@@ -755,13 +748,13 @@ class Vse16F16M1Op(IRDLOperation):
 
     name = "rvv.vse16_v_f16m1"
 
-    base = operand_def(IndexType)
+    base = operand_def(MemRefType[f16])
     value = operand_def(VectorTypeF16M1)
     vl = operand_def(IndexType)
 
     traits = traits_def()
 
-    def __init__(self, base: Attribute, value: Attribute, vl: Attribute):
+    def __init__(self, base: SSAValue, value: SSAValue, vl: SSAValue):
         super().__init__(
             operands=[base, value, vl],
             result_types=[],
@@ -791,7 +784,7 @@ class VfmaccVfF16M1Op(IRDLOperation):
     name = "rvv.vfmacc_vf_f16m1"
 
     vd = operand_def(VectorTypeF16M1)
-    rs1 = operand_def(IndexType)
+    rs1 = operand_def(f16)
     vs2 = operand_def(VectorTypeF16M1)
     vl = operand_def(IndexType)
     result = result_def(VectorTypeF16M1)
@@ -800,10 +793,10 @@ class VfmaccVfF16M1Op(IRDLOperation):
 
     def __init__(
         self,
-        vd: Attribute,
-        rs1: Attribute,
-        vs2: Attribute,
-        vl: Attribute,
+        vd: SSAValue,
+        rs1: SSAValue,
+        vs2: SSAValue,
+        vl: SSAValue,
     ):
         super().__init__(
             operands=[vd, rs1, vs2, vl],
@@ -829,13 +822,13 @@ class VfmvVfF16M1Op(IRDLOperation):
 
     name = "rvv.vfmv_v_f_f16m1"
 
-    src = operand_def(IndexType)
+    src = operand_def(f16)
     vl = operand_def(IndexType)
     result = result_def(VectorTypeF16M1)
 
     traits = traits_def(Pure())
 
-    def __init__(self, src: Attribute, vl: Attribute):
+    def __init__(self, src: SSAValue, vl: SSAValue):
         super().__init__(
             operands=[src, vl],
             result_types=[VectorTypeF16M1()],
@@ -873,7 +866,7 @@ class VfwcvtFfVF32M2Op(IRDLOperation):
 
     traits = traits_def(Pure())
 
-    def __init__(self, vs2: Attribute, vl: Attribute):
+    def __init__(self, vs2: SSAValue, vl: SSAValue):
         super().__init__(
             operands=[vs2, vl],
             result_types=[VectorTypeF32M2()],
@@ -907,13 +900,13 @@ class Vle8I8M1Op(IRDLOperation):
 
     name = "rvv.vle8_v_i8m1"
 
-    base = operand_def(IndexType)
+    base = operand_def(MemRefType[i8])
     vl = operand_def(IndexType)
     result = result_def(VectorTypeI8M1)
 
     traits = traits_def()
 
-    def __init__(self, base: Attribute, vl: Attribute):
+    def __init__(self, base: SSAValue, vl: SSAValue):
         super().__init__(
             operands=[base, vl],
             result_types=[VectorTypeI8M1()],
@@ -938,13 +931,13 @@ class Vse8I8M1Op(IRDLOperation):
 
     name = "rvv.vse8_v_i8m1"
 
-    base = operand_def(IndexType)
+    base = operand_def(MemRefType[i8])
     value = operand_def(VectorTypeI8M1)
     vl = operand_def(IndexType)
 
     traits = traits_def()
 
-    def __init__(self, base: Attribute, value: Attribute, vl: Attribute):
+    def __init__(self, base: SSAValue, value: SSAValue, vl: SSAValue):
         super().__init__(
             operands=[base, value, vl],
             result_types=[],
@@ -970,13 +963,13 @@ class VmvVxI8M1Op(IRDLOperation):
 
     name = "rvv.vmv_v_x_i8m1"
 
-    src = operand_def(IndexType)
+    src = operand_def(i8)
     vl = operand_def(IndexType)
     result = result_def(VectorTypeI8M1)
 
     traits = traits_def(Pure())
 
-    def __init__(self, src: Attribute, vl: Attribute):
+    def __init__(self, src: SSAValue, vl: SSAValue):
         super().__init__(
             operands=[src, vl],
             result_types=[VectorTypeI8M1()],
@@ -994,8 +987,46 @@ class VmvVxI8M1Op(IRDLOperation):
 # prevent overflow during dot-product accumulation, followed by narrowing
 # (INT16 → INT8) for requantization before the next layer.
 #
-# Pipeline: load INT8 → widen MAC to INT16 → (optional: further accumulate
-# to INT32) → requantize/narrow clip to INT8 → store INT8
+# Pipeline: load INT8 → zero the INT16 accumulator → widen MAC to INT16
+# → requantize/narrow clip to INT8 → store INT8
+
+
+@irdl_op_definition
+class VmvVxI16M2Op(IRDLOperation):
+    """
+    INT16 vector broadcast: fill all vector elements with an integer scalar.
+
+    Maps to: `vint16m2_t __riscv_vmv_v_x_i16m2(int16_t src, size_t vl)`
+
+    This op exists to **zero-initialize the INT16 accumulator** before a
+    quantized GEMM inner loop. `VwmaccVxI16M2Op` accumulates into an
+    existing `vint16m2_t`, so without a way to materialise a zeroed
+    accumulator there is no legal entry point into the quantized pipeline —
+    the loop-carried accumulator has to start somewhere.
+
+    This is the INT16 counterpart of `VmvVxI8M1Op` (INT8) and
+    `VfmvVfF32M1Op` (FP32).
+
+    Example IR:
+        %acc0 = rvv.vmv_v_x_i16m2 %zero, %vl : !rvv.vint16m2_t
+    """
+
+    name = "rvv.vmv_v_x_i16m2"
+
+    src = operand_def(i16)
+    vl = operand_def(IndexType)
+    result = result_def(VectorTypeI16M2)
+
+    traits = traits_def(Pure())
+
+    def __init__(self, src: SSAValue, vl: SSAValue):
+        super().__init__(
+            operands=[src, vl],
+            result_types=[VectorTypeI16M2()],
+        )
+
+    def intrinsic_name(self) -> str:
+        return "__riscv_vmv_v_x_i16m2"
 
 
 @irdl_op_definition
@@ -1028,7 +1059,7 @@ class VwmaccVxI16M2Op(IRDLOperation):
     name = "rvv.vwmacc_vx_i16m2"
 
     vd = operand_def(VectorTypeI16M2)   # accumulator (INT16, LMUL=2)
-    rs1 = operand_def(IndexType)        # INT8 scalar (weight element)
+    rs1 = operand_def(i8)
     vs2 = operand_def(VectorTypeI8M1)   # INT8 source vector (activations)
     vl = operand_def(IndexType)
     result = result_def(VectorTypeI16M2)
@@ -1037,10 +1068,10 @@ class VwmaccVxI16M2Op(IRDLOperation):
 
     def __init__(
         self,
-        vd: Attribute,
-        rs1: Attribute,
-        vs2: Attribute,
-        vl: Attribute,
+        vd: SSAValue,
+        rs1: SSAValue,
+        vs2: SSAValue,
+        vl: SSAValue,
     ):
         super().__init__(
             operands=[vd, rs1, vs2, vl],
@@ -1057,7 +1088,7 @@ class VnclipWxI8M1Op(IRDLOperation):
     Narrowing clip: INT16 → INT8 with right shift and saturation.
 
     Maps to: `vint8m1_t __riscv_vnclip_wx_i8m1(
-                 vint16m2_t vs2, size_t shift, size_t vl)`
+                 vint16m2_t vs2, size_t shift, enum vxrm rm, size_t vl)`
 
     Shifts each INT16 element right by `shift` bits, then saturates
     and narrows the result to INT8 (clamping to [-128, 127]).
@@ -1081,26 +1112,54 @@ class VnclipWxI8M1Op(IRDLOperation):
     vl = operand_def(IndexType)
     result = result_def(VectorTypeI8M1)  # narrowed output (INT8, LMUL=1)
 
+    rounding_mode = prop_def(StringAttr)
+
     traits = traits_def(Pure())
 
-    def __init__(self, vs2: Attribute, shift: Attribute, vl: Attribute):
+    def __init__(
+        self,
+        vs2: SSAValue,
+        shift: SSAValue,
+        vl: SSAValue,
+        rounding_mode: str | StringAttr = "rnu",
+    ):
+        if isinstance(rounding_mode, str):
+            rounding_mode = StringAttr(rounding_mode)
         super().__init__(
             operands=[vs2, shift, vl],
             result_types=[VectorTypeI8M1()],
+            properties={"rounding_mode": rounding_mode},
         )
+
+    def verify_(self) -> None:
+        valid_rounding_modes = {"rnu", "rne", "rdn", "rod"}
+        if self.rounding_mode.data not in valid_rounding_modes:
+            raise VerifyException(
+                f"Invalid RVV rounding mode '{self.rounding_mode.data}', "
+                f"expected one of {valid_rounding_modes}"
+            )
 
     def intrinsic_name(self) -> str:
         return "__riscv_vnclip_wx_i8m1"
 
 
 # =============================================================================
-# INT32 Operations (Accumulation for Quantized GEMM)
+# INT32 Operations (Bias / Wide Output Staging)
 # =============================================================================
 #
-# INT32 vectors serve as the final accumulation type for quantized
-# inference. When INT8 × INT8 products are accumulated over large
-# k-dimensions (e.g., k=512 in a BERT layer), INT16 accumulators
-# may overflow. INT32 provides the necessary headroom.
+# INT32 vectors stage wide values around the quantized pipeline: loading
+# per-channel INT32 bias terms, and reading or writing partial sums that
+# outlive a single micro-kernel invocation.
+#
+# LIMITATION (tracked for a later phase): this dialect does **not** yet
+# provide a widening multiply-accumulate that targets INT32. Quantized
+# accumulation currently terminates at INT16 via `VwmaccVxI16M2Op`, which is
+# safe while `k * 127 * 127 <= 32767` — i.e. k <= 2 for worst-case operands,
+# and comfortably more for realistic weight distributions. Long-k layers
+# (e.g. k=512 in a BERT projection) need an INT32 accumulation chain
+# (`vwmacc_vx_i32m2` over `vint16m1_t` sources, plus a `vint32m2_t` type)
+# before they can be compiled safely. Do not assume INT32 accumulation
+# works today just because these load/store ops exist.
 
 
 @irdl_op_definition
@@ -1119,13 +1178,13 @@ class Vle32I32M1Op(IRDLOperation):
 
     name = "rvv.vle32_v_i32m1"
 
-    base = operand_def(IndexType)
+    base = operand_def(MemRefType[i32])
     vl = operand_def(IndexType)
     result = result_def(VectorTypeI32M1)
 
     traits = traits_def()
 
-    def __init__(self, base: Attribute, vl: Attribute):
+    def __init__(self, base: SSAValue, vl: SSAValue):
         super().__init__(
             operands=[base, vl],
             result_types=[VectorTypeI32M1()],
@@ -1151,13 +1210,13 @@ class Vse32I32M1Op(IRDLOperation):
 
     name = "rvv.vse32_v_i32m1"
 
-    base = operand_def(IndexType)
+    base = operand_def(MemRefType[i32])
     value = operand_def(VectorTypeI32M1)
     vl = operand_def(IndexType)
 
     traits = traits_def()
 
-    def __init__(self, base: Attribute, value: Attribute, vl: Attribute):
+    def __init__(self, base: SSAValue, value: SSAValue, vl: SSAValue):
         super().__init__(
             operands=[base, value, vl],
             result_types=[],
@@ -1165,6 +1224,38 @@ class Vse32I32M1Op(IRDLOperation):
 
     def intrinsic_name(self) -> str:
         return "__riscv_vse32_v_i32m1"
+
+
+@irdl_op_definition
+class VmvVxI32M1Op(IRDLOperation):
+    """
+    INT32 vector broadcast: fill all vector elements with an integer scalar.
+
+    Maps to: `vint32m1_t __riscv_vmv_v_x_i32m1(int32_t src, size_t vl)`
+
+    Used to zero an INT32 output or bias buffer before accumulation, and as
+    the INT32 counterpart of `VmvVxI16M2Op` / `VmvVxI8M1Op`.
+
+    Example IR:
+        %zeros = rvv.vmv_v_x_i32m1 %zero, %vl : !rvv.vint32m1_t
+    """
+
+    name = "rvv.vmv_v_x_i32m1"
+
+    src = operand_def(i32)
+    vl = operand_def(IndexType)
+    result = result_def(VectorTypeI32M1)
+
+    traits = traits_def(Pure())
+
+    def __init__(self, src: SSAValue, vl: SSAValue):
+        super().__init__(
+            operands=[src, vl],
+            result_types=[VectorTypeI32M1()],
+        )
+
+    def intrinsic_name(self) -> str:
+        return "__riscv_vmv_v_x_i32m1"
 
 
 # =============================================================================
@@ -1197,11 +1288,13 @@ RVV = Dialect(
         Vse8I8M1Op,
         VmvVxI8M1Op,
         # Widening / narrowing (quantized pipeline)
+        VmvVxI16M2Op,
         VwmaccVxI16M2Op,
         VnclipWxI8M1Op,
-        # INT32 operations (accumulation)
+        # INT32 operations (bias / wide staging)
         Vle32I32M1Op,
         Vse32I32M1Op,
+        VmvVxI32M1Op,
     ],
     [
         # FP32 types
