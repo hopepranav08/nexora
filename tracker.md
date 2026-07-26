@@ -1,9 +1,16 @@
 # Nexora Labs — Project Tracker
 
-> **Last Updated**: 2026-07-25
-> **Current Phase**: Phase 1 + 2 — Complete & Hardened ✅
-> **Gates**: 168/168 tests · **100% coverage** · 0 type errors (strict) · 0 lint errors · toolchain 17/17
+> **Last Updated**: 2026-07-26
+> **Current Phase**: Phase 3 — **In Progress** (1 of 5 components done)
+> **Gates**: 194/194 tests · **100% coverage** · 0 type errors (strict) · 0 lint errors · toolchain 17/17 · CI green
+> **HEAD**: `6c5de9f`, pushed, `main` in sync with `origin/main`
 > **Project**: Edge AI Compiler Stack for RISC-V targets
+
+> [!IMPORTANT]
+> **Next session starts here**: add an `offset` operand to the 9 RVV memory
+> ops. A GEMM kernel cannot be expressed without it — see
+> [Phase 3 Progress](#phase-3-progress--2026-07-26) below. Everything else in
+> Phase 3 is blocked on this.
 
 ---
 
@@ -34,18 +41,25 @@ Nexora is an MLIR/xDSL-based compiler stack that lowers PyTorch/ONNX neural netw
 
 ## Phase Status
 
+Numbering follows **plan v2** (`implementation_plan.md` §5). The v1 numbering
+in earlier revisions of this file is obsolete — v2 reorders around the
+certified-compilation differentiator.
+
 | Phase | Description | Status | Notes |
 |:---|:---|:---|:---|
 | **Phase 1** | Environment & Foundation | ✅ Complete | Installable package, CI, toolchain scripts, `setup_wsl.md` |
 | **Phase 2** | Custom RVV + Gemmini Dialects | ✅ Complete | 24 RVV ops, 10 Gemmini ops, full round-trip coverage |
-| Phase 3 | GEMM Micro-Kernel Generator | ⬜ Not Started | Unblocked — toolchain path proven |
-| Phase 4 | PyTorch/ONNX Model Frontend | ⬜ Not Started | |
-| Phase 5 | Graph Optimization & Quantization | ⬜ Not Started | Needs INT32 accumulation chain first |
-| Phase 6 | Nexora Runtime | ⬜ Not Started | |
-| Phase 7 | SDK & Performance Analyzer | ⬜ Not Started | |
-| Phase 8 | E2E Pipeline & Benchmarking | ⬜ Not Started | |
-| Phase 9 | FPGA Prototyping | ⬜ Not Started | Long-term |
-| Phase 10 | Custom NPU / ASIC | ⬜ Not Started | Long-term |
+| **Phase 3** | Micro-kernel generator + provenance | 🔨 **In Progress** | 1/5 components done — see below |
+| Phase 4 | Evidence layer v1 (traceability + memory cert) | ⬜ Not Started | *Milestone A* |
+| Phase 5 | **Parametric WCET engine** ⭐ | ⬜ Not Started | *Milestone A* — the differentiator. Needs boards |
+| Phase 6 | Model frontend (torch-mlir / ONNX) | ⬜ Not Started | *Milestone B* |
+| Phase 7 | Quantization + error-bound engine ⭐ | ⬜ Not Started | *Milestone B* — needs INT32 accumulation chain first |
+| Phase 8 | Graph optimization + runtime | ⬜ Not Started | *Milestone B* |
+| Phase 9 | SDK, target profiles, Analyzer | ⬜ Not Started | *Milestone C* |
+| Phase 10 | E2E pipeline + benchmark suite | ⬜ Not Started | *Milestone C* |
+| Phase 11 | Certification dossier pilot | ⬜ Not Started | *Milestone C* — sonar CNN, then CEMILAC |
+| Phase 12 | FPGA prototyping / Gemmini | ⬜ Not Started | Long-term |
+| Phase 13 | Custom NPU / ASIC | ⬜ Not Started | Long-term |
 
 ---
 
@@ -54,7 +68,7 @@ Nexora is an MLIR/xDSL-based compiler stack that lowers PyTorch/ONNX neural netw
 All three must pass before any phase is marked complete. Run from `nexora-compiler/`:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest --cov=nexora   # 168 passed, 100% coverage
+.\.venv\Scripts\python.exe -m pytest --cov=nexora   # 194 passed, 100% coverage
 .\.venv\Scripts\python.exe -m pyright               # 0 errors, 0 warnings
 .\.venv\Scripts\python.exe -m ruff check .          # All checks passed!
 ```
@@ -91,6 +105,92 @@ CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) enforces all three o
 | `tests/test_rvv_dialect.py` | RVV unit + negative + pipeline tests (**65**) | ✅ Production |
 | `tests/test_gemmini_dialect.py` | Gemmini unit + negative + E2E sequence tests (**61**) | ✅ Production |
 | `tests/test_ir_roundtrip.py` | **42 tests** — every op print→parse→print, with coverage enforcement | ✅ Production |
+
+### Phase 3 — In progress (CORE IP)
+
+| File | Purpose | Status |
+|:---|:---|:---|
+| `nexora/ir/provenance.py` | Stable IDs + semantic roles; completeness/uniqueness/determinism auditing | ✅ Done (`6c5de9f`) |
+| `tests/test_provenance.py` | **26 tests** | ✅ Done |
+| `docs/superpowers/specs/2026-07-26-phase3-microkernel-provenance-design.md` | Design spec + the findings that forced it | ✅ Done (`554bd8c`) |
+| `nexora/generators/microkernel.py` | `KernelSpec` → traced IR | ⛔ **Blocked** — see below |
+| `nexora/transforms/rvv_to_emitc.py` | RVV → `emitc.call_opaque` | ⬜ Not started |
+| `nexora/emit/c_emitter.py` | Lowered IR → C, recording line numbers | ⬜ Not started |
+| `nexora/emit/line_map.py` | `nexora.id → C line` traceability artefact | ⬜ Not started |
+
+---
+
+## Phase 3 Progress — 2026-07-26
+
+### ⛔ BLOCKER: RVV memory ops have no `offset` operand
+
+**This is where the next session starts.** A GEMM kernel needs to load from a
+computed address that changes every iteration:
+
+```c
+vfloat32m1_t a = __riscv_vle32_v_f32m1(A + p * m + i, vl);
+/*                                        ^^^^^^^^^^ dynamic */
+```
+
+Our ops take only a base memref and `vl`, so they can only address offset zero:
+
+```python
+class Vle32F32M1Op(IRDLOperation):
+    base = operand_def(MemRefType[f32])   # start of buffer only
+    vl   = operand_def(IndexType)
+```
+
+A GEMM micro-kernel is therefore **impossible to express today**. The v1 plan
+sketch had `offset = operand_def(IndexType)` and it was dropped during Phase 2
+implementation; nothing caught it because no test ever built a real kernel.
+
+**Fix**: add an `offset: IndexType` operand to the 9 load/store ops —
+`vle32_f32m1`, `vlse32_f32m1`, `vse32_f32m1`, `vle16_f16m1`, `vse16_f16m1`,
+`vle8_i8m1`, `vse8_i8m1`, `vle32_i32m1`, `vse32_i32m1`. This matches MLIR's own
+`vector.load %base[%i]` and maps cleanly to `A + off` in emitted C. Update
+their unit tests and the round-trip cases in `test_ir_roundtrip.py`
+(the coverage test there will fail until every op is handled, which is the
+point).
+
+### Design decisions made (spec has full rationale)
+
+| Decision | Choice | Why |
+|:---|:---|:---|
+| C emission | **We own the emitter** | `mlir-translate` cannot produce op→C-line mapping, and that mapping *is* the product. Bonus: removes the WSL round-trip, so the pipeline is Windows-native |
+| Tile height | `m_vregs × VLMAX`, **not** a fixed element count | A fixed count wastes half the vector unit on one board. Also *why the WCET claim works* — `m_vregs` is compile-time, so `ceil(m/(m_vregs·VLMAX))` is symbolic |
+| Strip-mine loop | `scf.while` + provenance attributes | `scf.for`'s step must be loop-invariant; ours is the runtime `vl`. Rejected a custom op to keep IR standard |
+| Provenance carrier | Flat `nexora.id` + `nexora.role` attributes | xDSL has no `Location`. Flat keeps printed IR readable — the IR is itself a certification artefact |
+
+### Findings from exploration (verified, not assumed)
+
+Each of these would have cost a week if found mid-implementation:
+
+1. **xDSL has no `Location` support.** `Operation` has no `.location`; there is
+   no `loc()` mechanism. Provenance must ride on discardable attributes.
+2. **MLIR conversion passes discard discardable attributes.** Verified
+   directly: `nexora.loop_id` on an `scf.for` vanished under
+   `--convert-scf-to-emitc`, and that op was *converted*, not dead-coded.
+3. **MLIR 20 does provide** `--convert-{scf,arith,memref,func}-to-emitc`.
+   Tempting free lowering, ruled out by finding 2 for anything traced.
+4. **`mlir-translate --mlir-to-cpp` emits no location info** and renames every
+   value to `v1, v2, v3`.
+
+Findings 2 and 4 together mean the MLIR text pipeline **structurally cannot**
+produce the op→C-line artefact DO-178C Level A wants. That is the entire basis
+for owning the C emitter.
+
+`mlir-translate` is retained as a **differential test oracle**: lower the same
+kernel both ways, compile both, assert identical numerics.
+
+### Session order for next time
+
+1. `offset` operands on the 9 memory ops (unblocks everything)
+2. `nexora/generators/microkernel.py` — f32, `m_vregs=1`, parametric `nr`
+3. `nexora/transforms/rvv_to_emitc.py`
+4. `nexora/emit/c_emitter.py` + `line_map.py`
+5. QEMU numerical validation at VLEN 128 **and** 256, plus the differential oracle
+
+---
 
 ### RVV op inventory (24)
 
@@ -199,6 +299,13 @@ a design input for the micro-kernel generator and the RVV→EmitC pass:
    Indian Patents Act §3(k) ("computer programme per se"); needs an attorney.
 4. **INT32 accumulation chain is now on the critical path**, not a nicety —
    Phase 7's error-bound engine cannot certify long-k layers without it.
+5. **Create the private `nexora-evidence` repository** before the evidence
+   engine's first line. Per the open-core decision it must never land in the
+   public MIT repo, and separating it afterwards is far harder than starting
+   it there.
+6. **CI's wheel-contents check doesn't know about `nexora/ir`.** Adding a
+   subpackage is exactly when hatchling packaging breaks silently. Verified
+   manually this time; worth adding to the CI assertion list.
 
 ---
 
