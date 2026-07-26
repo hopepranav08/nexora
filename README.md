@@ -297,7 +297,7 @@ an ecosystem play like DIR-V actually needs.
 
 <div align="center">
 
-**Nexora Labs** · Panaji, Goa
+**Nexora**  
 
 *Built with [xDSL](https://github.com/xdslproject/xdsl) and [MLIR](https://mlir.llvm.org/)*
 
